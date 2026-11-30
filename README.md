@@ -24,19 +24,25 @@ Self-hosted, zero-custody multi-party authorization and governance coordination 
 
 ```text
 soroban-quorum/
-├── apps/
-│   ├── api/                 # Fastify REST API + CoSigningService
-│   ├── worker/              # Ledger expiration & WASM scheme-drift monitor
-│   └── web/                 # React + Vite operator dashboard
-├── packages/
-│   ├── config/              # Zod env config & log redaction
-│   ├── shared/              # Domain types, error hierarchy, Zod DTO schemas
-│   ├── stellar/             # Soroban XDR, AuthPayload, Verifiers, RPC & Relayer adapters
-│   └── database/            # Drizzle ORM schema, migrations, hash-chained audit helper
-├── tests/
-│   ├── fixtures/            # Ephemeral Testnet smart-account deployment fixtures
-│   └── integration/         # API + PostgreSQL integration & Testnet TC-01..TC-07 tests
-└── docs/                    # Architecture, Domain Model, Security Model, ADRs & Phase 1 Report
+├── soroban-quorum-server/       # Independent Fastify API, Worker, Stellar XDR/RPC & Drizzle DB
+│   ├── src/
+│   │   ├── config/              # Zod env config & log redaction
+│   │   ├── shared/              # Domain types, error hierarchy, Zod DTO schemas
+│   │   ├── database/            # Drizzle ORM schema, migrations & pg connection pool
+│   │   ├── integrations/        # Stellar XDR/RPC adapters & OpenZeppelin Relayer client
+│   │   ├── modules/audit/       # Hash-chained audit event writer
+│   │   ├── services/            # Transactional CoSigningService orchestration
+│   │   ├── routes/              # Health, smart-accounts, signing-requests endpoints
+│   │   ├── workers/             # Ledger expiration & WASM scheme-drift worker
+│   │   ├── app.ts               # Fastify app builder
+│   │   ├── server.ts            # API HTTP entrypoint
+│   │   └── worker.ts            # Standalone worker entrypoint
+│   └── tests/                   # Unit, API+PostgreSQL integration & Testnet TC-01..TC-07 tests
+├── soroban-quorum-client/       # Independent React + Vite operator dashboard
+│   └── src/                     # UI components, typed API client & DTO types
+├── infrastructure/
+│   └── docker-compose.yml       # PostgreSQL 16 service definition
+└── docs/                        # Architecture, Domain Model, Security Model, ADRs & Reports
 ```
 
 ---
@@ -51,51 +57,65 @@ soroban-quorum/
 
 ## Quick Start
 
-1. **Install dependencies and configure environment:**
+1. **Start PostgreSQL (infrastructure):**
    ```bash
+   docker compose -f infrastructure/docker-compose.yml up -d postgres --wait
+   ```
+   > **Port note:** PostgreSQL defaults to host port `5437` (`POSTGRES_PORT=5437` -> container `5432`) so it does not collide with local `5432`–`5436` instances. Configure `POSTGRES_PORT` or `DATABASE_URL` in `soroban-quorum-server/.env` if needed.
+
+2. **Install, migrate, and build the backend (`soroban-quorum-server`):**
+   ```bash
+   cd soroban-quorum-server
    cp .env.example .env
    pnpm install
-   ```
-   > **Port note:** If port `5432` is already bound on your host, set `POSTGRES_PORT=5437` and update `DATABASE_URL` in `.env` accordingly before starting Docker Compose.
-
-2. **Start PostgreSQL and run migrations:**
-   ```bash
-   docker compose up -d postgres --wait
    pnpm db:migrate
+   pnpm build
    ```
 
-3. **Build all workspaces:**
+3. **Install and build the frontend (`soroban-quorum-client`):**
    ```bash
+   cd soroban-quorum-client
+   cp .env.example .env
+   pnpm install
    pnpm build
    ```
 
 4. **Start services (separate terminals):**
    ```bash
-   pnpm dev:api
-   pnpm dev:worker
-   pnpm dev:web
+   # Terminal 1 — API server (http://localhost:3001/health and /ready)
+   cd soroban-quorum-server && pnpm dev:api
+
+   # Terminal 2 — Background expiration & scheme-drift worker
+   cd soroban-quorum-server && pnpm dev:worker
+
+   # Terminal 3 — Web console (http://localhost:5173)
+   cd soroban-quorum-client && pnpm dev
    ```
-   - API health: `http://localhost:3001/health` and `http://localhost:3001/ready`
-   - Web Console: `http://localhost:5173`
 
 ---
 
-## Testing Commands
+## Testing & Verification Commands
 
-- **Typecheck & Lint:**
+Run inside **`soroban-quorum-server/`**:
+- **Build, Typecheck & Lint:**
   ```bash
-  pnpm typecheck
-  pnpm lint
+  pnpm build && pnpm typecheck && pnpm lint
   ```
-- **Offline Unit Tests** (`packages/stellar` & `packages/database`):
+- **Offline Unit Tests** (`tests/unit/` — Stellar XDR/verifiers & audit hash chain):
   ```bash
   pnpm test:unit
   ```
-- **PostgreSQL + Fastify API + Worker Integration Tests** (requires running Postgres):
+- **PostgreSQL + Fastify API + Worker Integration Tests** (requires running Postgres on port `5437`):
   ```bash
   pnpm test:integration
   ```
 - **Live Stellar Testnet Experiments (`TC-01`–`TC-07`)** (requires running Postgres + Testnet RPC & Friendbot access; uses ephemeral in-memory keys only):
   ```bash
   pnpm test:testnet
+  ```
+
+Run inside **`soroban-quorum-client/`**:
+- **Build, Typecheck & Lint:**
+  ```bash
+  pnpm build && pnpm typecheck && pnpm lint
   ```

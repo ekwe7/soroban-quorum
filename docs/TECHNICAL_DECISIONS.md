@@ -34,4 +34,13 @@
 
 ## ADR-006: Clean Phase 2 Timelock Boundary
 
-- **Decision:** Phase 1 implements **zero** Timelock tables, workers, or HTTP routes, while keeping `packages/stellar` XDR/simulation/submission primitives contract-agnostic so Phase 2 attaches cleanly alongside `CoSigningService`.
+- **Decision:** Phase 1 implements **zero** Timelock tables, workers, or HTTP routes, while keeping `soroban-quorum-server/src/integrations/stellar/` XDR/simulation/submission primitives contract-agnostic so Phase 2 attaches cleanly alongside `CoSigningService`.
+
+## ADR-007: Separation into Independent Server, Client, and Infrastructure Directories
+
+- **Context:** After completing and verifying Phase 1 inside the initial `pnpm` workspace (`apps/*`, `packages/*`), independent deployment lifecycles, dependency isolation, and clearer layered backend ownership were needed without altering runtime semantics.
+- **Decision:** Split the repository into independent `soroban-quorum-server/`, `soroban-quorum-client/`, and `infrastructure/` directories (replacing ADR-002's workspace monorepo packaging while preserving its single-backend modular monolith architecture, zero-custody guarantees, PostgreSQL-only backend boundary, and Phase 1 behavior).
+- **Consequences:**
+  1. `soroban-quorum-server/` and `soroban-quorum-client/` each own independent `package.json`, `pnpm-lock.yaml`, `node_modules/`, `tsconfig.json`, and `.env` configurations.
+  2. Internal `@soroban-quorum/*` workspace package imports inside the backend are replaced with direct modular directory imports (`src/config/`, `src/shared/`, `src/database/`, `src/integrations/`, `src/modules/`, `src/services/`, `src/routes/`, `src/workers/`).
+  3. PostgreSQL stays containerised via `infrastructure/docker-compose.yml` (default host port `5437`) and is accessed solely by `soroban-quorum-server/`.

@@ -19,3 +19,9 @@ Teams deploying OpenZeppelin `SmartAccount` contracts on Soroban face three veri
   - Full network-wide Schema-2 global wallet discovery / Mercury replacement.
   - `SocialRecovery` security watchdog (deferred until `stellar-accounts 0.9.0` is published on `crates.io`).
   - Custodial private-key storage, seed management, or browser-cross-domain passkey federation.
+
+## Project Components
+
+- [`soroban-quorum-server/`](../soroban-quorum-server) — Standalone TypeScript/Fastify backend API, background expiration/drift worker, Drizzle PostgreSQL schema & migrations, and Soroban XDR/RPC/verifier core.
+- [`soroban-quorum-client/`](../soroban-quorum-client) — Standalone React + Vite operator dashboard communicating with the backend over HTTP REST.
+- [`infrastructure/docker-compose.yml`](../infrastructure/docker-compose.yml) — Containerised PostgreSQL 16 service (`POSTGRES_PORT=5437`).
