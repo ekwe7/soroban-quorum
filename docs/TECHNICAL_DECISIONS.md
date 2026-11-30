@@ -1,5 +1,11 @@
 # Soroban Quorum — Technical Decisions (ADRs)
 
+**Last Updated:** 2026-11-30  
+**Status:** Active ADR Log  
+**Scope:** Architecture Decision Records (`ADR-001`–`ADR-007`)
+
+> **Path Note:** `ADR-001` through `ADR-005` retain their original Phase 1 initialization paths (`packages/*`, `apps/*`). As recorded in [`ADR-007`](#adr-007-separation-into-independent-server-client-and-infrastructure-directories), those modules now reside inside `soroban-quorum-server/src/`, `soroban-quorum-client/src/`, and `infrastructure/`.
+
 ## ADR-001: ORM Selection — Drizzle ORM (`drizzle-orm` + `pg`) + Deterministic SQL Migrations
 
 - **Context:** The stack mandates PostgreSQL + TypeScript/Node.js with strict transactional locking (`SELECT ... FOR UPDATE`), JSONB/text snapshots, and zero hidden abstraction leakage.

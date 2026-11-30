@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 820" width="1200" height="820">
+  <title>WF-04 Desktop: Signing Request Workspace and Authorization Entry Inspection</title>
+  <rect x="0" y="0" width="1200" height="820" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="224" height="820" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="20" y="34" font-family="sans-serif" font-size="16" font-weight="700" fill="#0F172A">Soroban Quorum</text>
+  <rect x="12" y="158" width="200" height="36" rx="6" fill="#EFF6FF"/>
+  <text x="24" y="181" font-family="sans-serif" font-size="13" font-weight="600" fill="#1D4ED8">Signing Requests</text>
+  <rect x="224" y="0" width="976" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="252" y="34" font-family="monospace" font-size="12" fill="#065F46">Ready • Ledger #6005036</text>
+
+  <!-- Title & Sub-nav Tabs -->
+  <text x="252" y="92" font-family="sans-serif" font-size="18" font-weight="700" fill="#0F172A">Add Backup Hardware Signer</text>
+  <rect x="536" y="74" width="66" height="24" rx="12" fill="#EFF6FF"/><text x="569" y="90" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#1E40AF">OPEN</text>
+  <rect x="614" y="74" width="194" height="24" rx="12" fill="#FFFBEB"/><text x="711" y="90" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#92400E">Expires #6005110 (~6m)</text>
+  <text x="252" y="122" font-family="sans-serif" font-size="12" font-weight="700" fill="#1D4ED8">1. Overview &amp; Signers</text>
+  <text x="410" y="122" font-family="sans-serif" font-size="12" fill="#475569">Auth Entries (1)</text>
+  <text x="536" y="122" font-family="sans-serif" font-size="12" fill="#475569">Assemble &amp; Execute</text>
+  <text x="684" y="122" font-family="sans-serif" font-size="12" fill="#475569">Audit Trail</text>
+  <line x1="252" y1="132" x2="1176" y2="132" stroke="#E2E8F0"/>
+
+  <!-- Mutation Warning Banner -->
+  <rect x="252" y="146" width="924" height="52" rx="8" fill="#FEF2F2" stroke="#FECACA"/>
+  <text x="272" y="168" font-family="sans-serif" font-size="13" font-weight="700" fill="#991B1B">2. WALLET MUTATION GUARD ACTIVE — Privileged SmartAccount Modification</text>
+  <text x="272" y="186" font-family="monospace" font-size="11" fill="#7F1D1D">Detected functions: ["add_signer"] on CDDCWYSGFW...PLVXQU. Verify parameters carefully before signing.</text>
+
+  <!-- Left 8 Cols: Entry Inspection (Page 12) -->
+  <rect x="252" y="214" width="588" height="362" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="242" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">3. Authorization Entry Inspector (Page 12)</text>
+  <rect x="272" y="256" width="144" height="26" rx="4" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="344" y="273" text-anchor="middle" font-family="monospace" font-size="11" font-weight="700" fill="#1D4ED8">Entry #0 [ROOT]</text>
+  <text x="272" y="306" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">authDigestHex (preimage-v1):</text>
+  <text x="272" y="324" font-family="monospace" font-size="11" fill="#0F172A">9e14f70c2a8b...4d8e1a22 (Copy)</text>
+  <text x="272" y="348" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">signaturePayloadHex (CAP-71 ADDRESS_V2):</text>
+  <text x="272" y="366" font-family="monospace" font-size="11" fill="#0F172A">3b07c9aa1209...f0771e04 (Copy)</text>
+  <text x="272" y="392" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">Decoded Invocation Summary:</text>
+  <rect x="272" y="402" width="548" height="106" rx="6" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="286" y="422" font-family="monospace" font-size="11" fill="#0F172A">{"contractId":"CDDCWY...","function":"add_signer",</text>
+  <text x="286" y="440" font-family="monospace" font-size="11" fill="#0F172A"> "contextRuleId":0,"signer":{"External":"Ed25519..."}}</text>
+  <text x="272" y="534" font-family="sans-serif" font-size="12" font-weight="600" fill="#1D4ED8">▸ Expand unsignedEntryXdr &amp; rootInvocationXdr (1,420 chars)</text>
+  <text x="272" y="558" font-family="monospace" font-size="11" fill="#64748B">nonce: 817263549102 • contextRuleIds: [0] • exp: #6005110</text>
+
+  <!-- Sessions Box -->
+  <rect x="252" y="592" width="588" height="204" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="620" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">4. Signing Sessions &amp; Async Share Link</text>
+  <rect x="272" y="636" width="420" height="32" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="284" y="656" font-family="monospace" font-size="11" fill="#334155">https://quorum.example/requests/af495af4...</text>
+  <rect x="704" y="636" width="116" height="32" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="762" y="656" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#0F172A">Copy Link</text>
+  <text x="272" y="694" font-family="monospace" font-size="11" fill="#0F172A">• Session 77c1... [ACTIVE] by initiator • 1 signature submitted</text>
+  <text x="272" y="718" font-family="monospace" font-size="11" fill="#475569">• Session 92b4... [ACTIVE] by treasury-signer-2</text>
+
+  <!-- Right 4 Cols: Quorum & Frozen Context -->
+  <rect x="858" y="214" width="318" height="384" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="876" y="242" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">5. Quorum Progress (1 / 2)</text>
+  <rect x="876" y="256" width="282" height="8" rx="4" fill="#E2E8F0"/>
+  <rect x="876" y="256" width="141" height="8" rx="4" fill="#1D4ED8"/>
+
+  <rect x="876" y="280" width="282" height="68" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="890" y="302" font-family="sans-serif" font-size="12" font-weight="700" fill="#065F46">✓ Alice Hardware (ED25519)</text>
+  <text x="890" y="320" font-family="monospace" font-size="10" fill="#065F46">ed25519:CD...8a2f • Verified 14:12</text>
+
+  <rect x="876" y="360" width="282" height="68" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="890" y="382" font-family="sans-serif" font-size="12" font-weight="700" fill="#334155">○ Bob Passkey (WEBAUTHN)</text>
+  <text x="890" y="400" font-family="monospace" font-size="10" fill="#64748B">webauthn:CB...04b1 • Awaiting signature</text>
+
+  <rect x="876" y="440" width="282" height="68" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="890" y="462" font-family="sans-serif" font-size="12" font-weight="700" fill="#334155">○ Council Wallet (DELEGATED_G)</text>
+  <text x="890" y="480" font-family="monospace" font-size="10" fill="#64748B">delegated:GD...91X • Awaiting signature</text>
+
+  <rect x="876" y="532" width="282" height="44" rx="6" fill="#1D4ED8"/>
+  <text x="1017" y="559" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">Open Signing Session &amp; Sign →</text>
+
+  <rect x="858" y="614" width="318" height="182" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="876" y="642" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">6. Frozen Context Lock (SHA-256)</text>
+  <text x="876" y="668" font-family="monospace" font-size="11" fill="#0F172A">Hash: f72a901c8b...3d09 (Copy)</text>
+  <text x="876" y="694" font-family="sans-serif" font-size="11" fill="#475569">All 7 parameters immutable since creation.</text>
+  <text x="876" y="714" font-family="sans-serif" font-size="11" fill="#475569">Requests carrying stale hash return 422.</text>
+</svg>

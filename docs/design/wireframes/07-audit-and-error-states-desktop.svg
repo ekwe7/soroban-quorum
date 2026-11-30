@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 780" width="1200" height="780">
+  <title>WF-07 Desktop: Audit Trail Hash-Chain Verification and Error Recovery States</title>
+  <rect x="0" y="0" width="1200" height="780" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="224" height="780" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="20" y="34" font-family="sans-serif" font-size="16" font-weight="700" fill="#0F172A">Soroban Quorum</text>
+  <text x="24" y="175" font-family="sans-serif" font-size="13" font-weight="600" fill="#1D4ED8">Requests / Audit</text>
+  <rect x="224" y="0" width="976" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="252" y="34" font-family="monospace" font-size="12" fill="#065F46">Ready • Ledger #6005038</text>
+
+  <!-- Section A: Audit Trail (Page 15) -->
+  <text x="252" y="94" font-family="sans-serif" font-size="19" font-weight="700" fill="#0F172A">1. Audit Trail &amp; Hash-Chain Verification (Page 15)</text>
+  <rect x="252" y="112" width="924" height="54" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="272" y="136" font-family="sans-serif" font-size="14" font-weight="700" fill="#065F46">✓ SHA-256 AUDIT CHAIN INTACT (chainIntegrity.valid = true • 6 Events Linked)</text>
+  <text x="272" y="154" font-family="monospace" font-size="11" fill="#065F46">Genesis: 0000...0000 -&gt; Verified sequentially in PostgreSQL seq order</text>
+
+  <rect x="252" y="182" width="924" height="274" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="253" y="183" width="922" height="32" fill="#F1F5F9"/>
+  <text x="270" y="203" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">SEQ</text>
+  <text x="330" y="203" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">EVENT TYPE</text>
+  <text x="580" y="203" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">ACTOR</text>
+  <text x="790" y="203" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">PREV -&gt; EVENT HASH</text>
+  <text x="1060" y="203" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">PAYLOAD</text>
+
+  <line x1="252" y1="215" x2="1176" y2="215" stroke="#E2E8F0"/>
+  <text x="270" y="242" font-family="monospace" font-size="12" fill="#0F172A">#12</text>
+  <text x="330" y="242" font-family="monospace" font-size="12" font-weight="600" fill="#0F172A">SIGNING_REQUEST_CREATED</text>
+  <text x="580" y="242" font-family="monospace" font-size="11" fill="#334155">initiator</text>
+  <text x="790" y="242" font-family="monospace" font-size="11" fill="#475569">9a1c... -&gt; 44b8...</text>
+  <text x="1060" y="242" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">[Inspect JSON]</text>
+
+  <line x1="252" y1="264" x2="1176" y2="264" stroke="#E2E8F0"/>
+  <text x="270" y="292" font-family="monospace" font-size="12" fill="#0F172A">#14</text>
+  <text x="330" y="292" font-family="monospace" font-size="12" font-weight="600" fill="#0F172A">SIGNATURE_COLLECTED</text>
+  <text x="580" y="292" font-family="monospace" font-size="11" fill="#334155">ed25519:CD...8a2f</text>
+  <text x="790" y="292" font-family="monospace" font-size="11" fill="#475569">44b8... -&gt; 7e02...</text>
+  <text x="1060" y="292" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">[Inspect JSON]</text>
+
+  <line x1="252" y1="314" x2="1176" y2="314" stroke="#E2E8F0"/>
+  <text x="270" y="342" font-family="monospace" font-size="12" fill="#0F172A">#16</text>
+  <text x="330" y="342" font-family="monospace" font-size="12" font-weight="600" fill="#065F46">SIGNING_REQUEST_READY</text>
+  <text x="580" y="342" font-family="monospace" font-size="11" fill="#334155">system</text>
+  <text x="790" y="342" font-family="monospace" font-size="11" fill="#475569">7e02... -&gt; c119...</text>
+  <text x="1060" y="342" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">[Inspect JSON]</text>
+
+  <line x1="252" y1="364" x2="1176" y2="364" stroke="#E2E8F0"/>
+  <text x="270" y="392" font-family="monospace" font-size="12" fill="#0F172A">#18</text>
+  <text x="330" y="392" font-family="monospace" font-size="12" font-weight="600" fill="#065F46">TRANSACTION_SUCCESS</text>
+  <text x="580" y="392" font-family="monospace" font-size="11" fill="#334155">GB7X...94Q2</text>
+  <text x="790" y="392" font-family="monospace" font-size="11" fill="#475569">c119... -&gt; f880...</text>
+  <text x="1060" y="392" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">[Inspect JSON]</text>
+
+  <!-- Section B: Error & Recovery Banners Showcase (Page 16) -->
+  <text x="252" y="494" font-family="sans-serif" font-size="19" font-weight="700" fill="#0F172A">2. Critical Error &amp; Recovery States (Page 16)</text>
+
+  <!-- Error 1: Expired (410) -->
+  <rect x="252" y="514" width="452" height="122" rx="8" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.5"/>
+  <rect x="253" y="515" width="450" height="36" rx="6" fill="#F1F5F9"/>
+  <text x="270" y="538" font-family="sans-serif" font-size="13" font-weight="700" fill="#334155">410 EXPIRED — Authorization Window Closed</text>
+  <text x="270" y="572" font-family="sans-serif" font-size="11" fill="#475569">Expired at Ledger #6005045 (Observed #6005046).</text>
+  <text x="270" y="590" font-family="sans-serif" font-size="11" fill="#475569">Frozen entries cannot be extended after signing begins.</text>
+  <rect x="270" y="600" width="230" height="26" rx="5" fill="#1D4ED8"/><text x="385" y="617" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#FFFFFF">Clone Parameters to New Request</text>
+
+  <!-- Error 2: WASM Drift INVALIDATED -->
+  <rect x="724" y="514" width="452" height="122" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="1.5"/>
+  <rect x="725" y="515" width="450" height="36" rx="6" fill="#FEF2F2"/>
+  <text x="742" y="538" font-family="sans-serif" font-size="13" font-weight="700" fill="#991B1B">INVALIDATED — SmartAccount WASM Scheme Drift</text>
+  <text x="742" y="572" font-family="sans-serif" font-size="11" fill="#7F1D1D">Contract upgraded (legacy-concat -&gt; preimage-v1) mid-round.</text>
+  <text x="742" y="590" font-family="sans-serif" font-size="11" fill="#7F1D1D">All prior partial signatures are cryptographically invalid.</text>
+  <rect x="742" y="600" width="180" height="26" rx="5" fill="#FFFFFF" stroke="#CBD5E1"/><text x="832" y="617" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#0F172A">Inspect SmartAccount</text>
+
+  <!-- Error 3: Tamper / 422 / Audit Integrity Alert -->
+  <rect x="252" y="650" width="924" height="106" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+  <text x="272" y="678" font-family="sans-serif" font-size="14" font-weight="700" fill="#991B1B">422 AUTHORIZATION_INTEGRITY_ERROR / Broken Audit Chain</text>
+  <text x="272" y="700" font-family="sans-serif" font-size="12" fill="#7F1D1D">Submitted expectedFrozenContextHash or stored signature failed cryptographic re-verification.</text>
+  <rect x="272" y="714" width="176" height="28" rx="6" fill="#991B1B"/><text x="360" y="732" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">Reload Authoritative State</text>
+  <rect x="462" y="714" width="150" height="28" rx="6" fill="#FFFFFF" stroke="#FCA5A5"/><text x="537" y="732" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#991B1B">Open Audit Trail</text>
+</svg>

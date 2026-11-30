@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <title>WF-05 Desktop: Signing Session Methods (Ed25519, Delegated Wallet G..., WebAuthn Passkey)</title>
+  <rect x="0" y="0" width="1200" height="760" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="1200" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="28" y="34" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">← Back to Request • Session 92b4... [ACTIVE]</text>
+  <text x="930" y="34" font-family="monospace" font-size="12" fill="#065F46">Ready • Ledger #6005036</text>
+
+  <!-- Method Tabs Header -->
+  <text x="28" y="96" font-family="sans-serif" font-size="18" font-weight="700" fill="#0F172A">Signing Session Workspace (Pages 09, 10 &amp; 11)</text>
+  <text x="28" y="116" font-family="monospace" font-size="12" fill="#475569">Entry #0 • authDigestHex: 9e14f70c2a8b...4d8e1a22 • frozenContextHash: f72a90...3d09</text>
+
+  <!-- Three Side-by-Side Wireframe Panels Representing Method Tabs A / B / C -->
+  <!-- Panel A: Ed25519 External (Page 09) -->
+  <rect x="28" y="140" width="368" height="590" rx="8" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5"/>
+  <rect x="29" y="141" width="366" height="44" rx="6" fill="#EFF6FF"/>
+  <text x="48" y="169" font-family="sans-serif" font-size="14" font-weight="700" fill="#1D4ED8">1. Tab A: Ed25519 External</text>
+  <text x="48" y="212" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">Registered Ed25519 Participant *</text>
+  <rect x="48" y="222" width="328" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="60" y="244" font-family="monospace" font-size="11" fill="#0F172A">Alice Hardware (8a2f...10c) ▾</text>
+
+  <text x="48" y="284" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">32-Byte Auth Digest to Sign Offline</text>
+  <rect x="48" y="294" width="328" height="54" rx="6" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="60" y="316" font-family="monospace" font-size="11" fill="#0F172A">9e14f70c2a8b019e...4d8e1a22</text>
+  <text x="60" y="336" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">[Copy Hex]  [Copy CLI Command]</text>
+
+  <text x="48" y="376" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">64-Byte Signature Hex (128 hex chars) *</text>
+  <rect x="48" y="386" width="328" height="90" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="60" y="408" font-family="monospace" font-size="11" fill="#64748B">Paste 128-char hex signature...</text>
+
+  <text x="48" y="502" font-family="sans-serif" font-size="11" fill="#475569">Auto-attaches expectedFrozenContextHash.</text>
+  <rect x="48" y="664" width="328" height="42" rx="6" fill="#1D4ED8"/>
+  <text x="212" y="690" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">Verify &amp; Submit Ed25519 Signature</text>
+
+  <!-- Panel B: Delegated G Wallet (Page 10) -->
+  <rect x="416" y="140" width="368" height="590" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <rect x="417" y="141" width="366" height="44" rx="6" fill="#F8FAFC"/>
+  <text x="436" y="169" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">2. Tab B: Wallet (Delegated G...)</text>
+  <rect x="436" y="200" width="328" height="36" rx="6" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="448" y="222" font-family="sans-serif" font-size="11" font-weight="600" fill="#92400E">Extension SEP-43 UI: Planned Phase 1.5 (Unverified)</text>
+
+  <text x="436" y="262" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">Registered G... Participant *</text>
+  <rect x="436" y="272" width="328" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="448" y="294" font-family="monospace" font-size="11" fill="#0F172A">GD...91X (Council Freighter) ▾</text>
+
+  <rect x="436" y="324" width="328" height="40" rx="6" fill="#1D4ED8"/>
+  <text x="600" y="349" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">Connect Freighter/Varial &amp; Sign __check_auth</text>
+
+  <text x="436" y="394" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">CLI / Manual Fallback: signedAuthEntryXdr</text>
+  <text x="436" y="412" font-family="monospace" font-size="10" fill="#64748B">Scheme: preimage-v1 • 0 sub-invocations • exp &gt; #6005036</text>
+  <rect x="436" y="422" width="328" height="106" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="448" y="444" font-family="monospace" font-size="11" fill="#64748B">Paste base64 SorobanAuthorizationEntry...</text>
+
+  <rect x="436" y="664" width="328" height="42" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="600" y="690" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Submit Signed Nested Auth Entry</text>
+
+  <!-- Panel C: WebAuthn Passkey (Page 11) -->
+  <rect x="804" y="140" width="368" height="590" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <rect x="805" y="141" width="366" height="44" rx="6" fill="#F8FAFC"/>
+  <text x="824" y="169" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">3. Tab C: WebAuthn Passkey</text>
+  <rect x="824" y="200" width="328" height="52" rx="6" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="836" y="220" font-family="sans-serif" font-size="11" font-weight="600" fill="#92400E">Browser DOM Ceremony: Planned (Unverified)</text>
+  <text x="836" y="238" font-family="monospace" font-size="10" fill="#78350F">Origin: http://localhost:5173 (must match rpId)</text>
+
+  <text x="824" y="280" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">Registered Passkey Participant *</text>
+  <rect x="824" y="290" width="328" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="836" y="312" font-family="monospace" font-size="11" fill="#0F172A">Bob Passkey (P-256 04b1...88) ▾</text>
+
+  <rect x="824" y="346" width="328" height="106" rx="8" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="988" y="376" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#0F172A">Passkey Challenge Ready</text>
+  <text x="988" y="398" text-anchor="middle" font-family="monospace" font-size="10" fill="#475569">Challenge: base64url(authDigestHex)</text>
+  <text x="988" y="418" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#475569">Enforces UP + UV + Low-S off-chain</text>
+
+  <rect x="824" y="472" width="328" height="46" rx="6" fill="#1D4ED8"/>
+  <text x="988" y="500" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">Authenticate &amp; Sign with Passkey</text>
+
+  <text x="824" y="550" font-family="sans-serif" font-size="11" font-weight="600" fill="#475569">▸ Advanced: Raw Base64Url Assertion Inputs</text>
+  <text x="824" y="572" font-family="monospace" font-size="10" fill="#64748B">authenticatorData / clientDataJSON / signature</text>
+</svg>

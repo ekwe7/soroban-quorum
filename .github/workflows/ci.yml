@@ -15,237 +15,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Job 1: Validates repository hygiene — verifies committed server/client pnpm
-  # lockfiles, fails on tracked secret files (.env, private keys) or hardcoded
-  # Stellar S... seeds in src/, and verifies relative Markdown doc links & anchors.
-  repository-checks:
-    name: Repository Hygiene & Documentation Checks
+  # Parallel Reusable Workflow 1: Server static checks, unit tests, build & Postgres integration.
+  server-ci:
+    name: Server CI
+    uses: ./.github/workflows/server-ci.yml
+
+  # Parallel Reusable Workflow 2: Client TypeScript, ESLint & Vite production build.
+  client-ci:
+    name: Client CI
+    uses: ./.github/workflows/client-ci.yml
+
+  # Parallel Reusable Workflow 3: Secret hygiene & relative Markdown documentation links.
+  docs-ci:
+    name: Documentation CI
+    uses: ./.github/workflows/docs-ci.yml
+
+  # Stable final gate for GitHub branch protection: succeeds ONLY when every
+  # parallel reusable workflow finishes with result == 'success'.
+  all-checks-passed:
+    name: All checks passed
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    needs: [server-ci, client-ci, docs-ci]
+    if: always()
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Verify committed lockfiles exist and are non-empty
-        run: |
-          for lockfile in soroban-quorum-server/pnpm-lock.yaml soroban-quorum-client/pnpm-lock.yaml; do
-            if [ ! -s "$lockfile" ]; then
-              echo "::error::Missing or empty lockfile: $lockfile"
-              exit 1
-            fi
-            grep -q "^lockfileVersion:" "$lockfile"
-          done
-
-      - name: Check for accidentally committed secret files or secret seeds
-        run: |
-          secret_files=$(git ls-files | grep -E '(^|/)(\.env(\..+)?|id_rsa.*|.*\.(pem|key|p12))$' | grep -vE '\.env\.example$' || true)
-          if [ -n "$secret_files" ]; then
-            echo "::error::Tracked secret-like file(s) detected:"
-            echo "$secret_files"
-            exit 1
-          fi
-
-          # Ensure production source trees do not embed hardcoded Stellar secret seeds (S...)
-          if git ls-files 'soroban-quorum-server/src/**' 'soroban-quorum-client/src/**' | xargs -r grep -nE '["'\'']S[A-Z2-7]{55}["'\'']'; then
-            echo "::error::Potential Stellar secret seed literal found in source code"
-            exit 1
-          fi
-
-      - name: Validate relative Markdown documentation links and anchors
-        run: |
-          python3 - <<'PY'
-          import re, sys
-          from pathlib import Path
-
-          root = Path(".")
-          md_files = []
-          if (root / "README.md").exists():
-              md_files.append(root / "README.md")
-          if (root / "docs").exists():
-              md_files.extend(sorted((root / "docs").rglob("*.md")))
-
-          def github_slug(heading: str) -> str:
-              cleaned = re.sub(r'[`*~]', '', heading.strip().lower())
-              return ''.join(c if (c.isalnum() or c in '-_') else ('-' if c == ' ' else '') for c in cleaned)
-
-          headings_map = {}
-          for path in md_files:
-              slugs, seen, in_code = [], {}, False
-              for line in path.read_text(encoding="utf-8").splitlines():
-                  if line.strip().startswith("```"):
-                      in_code = not in_code
-                      continue
-                  if in_code:
-                      continue
-                  m = re.match(r'^#{1,6}\s+(.+)$', line)
-                  if m:
-                      base = github_slug(m.group(1))
-                      idx = seen.get(base, 0)
-                      seen[base] = idx + 1
-                      slugs.append(base if idx == 0 else f"{base}-{idx}")
-              headings_map[path.resolve()] = set(slugs)
-
-          broken = []
-          checked = 0
-          for path in md_files:
-              rel = path.as_posix()
-              # Preserved Phase 1 report retains historical pre-reorg URIs from initial commit
-              if rel == "docs/PHASE_1_IMPLEMENTATION_REPORT.md":
-                  continue
-              text = re.sub(r'```.*?```', '', path.read_text(encoding="utf-8"), flags=re.S)
-              for match in re.finditer(r'!?\[([^\]]*)\]\(([^)]+)\)', text):
-                  target = match.group(2).strip()
-                  if target.startswith(("http://", "https://", "mailto:")):
-                      continue
-                  if "stellar_soroban_quorum_technical_validation" in target:
-                      continue
-                  checked += 1
-                  path_part, _, frag = target.partition("#")
-                  target_path = path.resolve() if path_part == "" else (path.parent / path_part).resolve()
-                  if not target_path.exists():
-                      broken.append((rel, target, "missing file"))
-                  elif frag and target_path.suffix == ".md" and frag not in headings_map.get(target_path, set()):
-                      broken.append((rel, target, f"missing anchor #{frag}"))
-
-          print(f"Checked {checked} local documentation links across {len(md_files)} Markdown files.")
-          if broken:
-              for rel, target, reason in broken:
-                  print(f"::error file={rel}::Broken link '{target}' ({reason})")
-              sys.exit(1)
-          PY
-
-  # Job 2: Runs offline backend quality gates for soroban-quorum-server/ using Node 22 LTS
-  # and frozen-lockfile pnpm install: TypeScript typecheck, ESLint, cryptographic/audit
-  # unit tests (test:unit), and production tsc build — no database or Stellar RPC needed.
-  backend:
-    name: Backend Typecheck, Lint, Unit Tests & Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: soroban-quorum-server
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.4
-
-      - name: Setup Node.js LTS
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: soroban-quorum-server/pnpm-lock.yaml
-
-      - name: Install backend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: TypeScript typecheck
-        run: pnpm typecheck
-
-      - name: ESLint check
-        run: pnpm lint
-
-      - name: Offline unit tests
-        run: pnpm test:unit
-
-      - name: Production build
-        run: pnpm build
-
-  # Job 3: Spins up an ephemeral PostgreSQL 16-alpine container (soroban_quorum_test on
-  # localhost:5432) isolated from local port 5437, applies SQL migrations (db:migrate),
-  # and runs the API + Postgres persistence integration suite with mocked Stellar RPC
-  # (live Testnet tests remain excluded from default CI).
-  postgres-integration:
-    name: Backend PostgreSQL Migrations & Integration Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:16-alpine
+      - name: Verify all required CI workflows succeeded
         env:
-          POSTGRES_DB: soroban_quorum_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U postgres -d soroban_quorum_test"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=10
-    defaults:
-      run:
-        working-directory: soroban-quorum-server
-    env:
-      NODE_ENV: test
-      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/soroban_quorum_test
-      STELLAR_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
-      SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
-      WEBAUTHN_RP_ID: localhost
-      WEBAUTHN_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:3001
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+          SERVER_RESULT: ${{ needs.server-ci.result }}
+          CLIENT_RESULT: ${{ needs.client-ci.result }}
+          DOCS_RESULT: ${{ needs.docs-ci.result }}
+        run: |
+          echo "server-ci=$SERVER_RESULT"
+          echo "client-ci=$CLIENT_RESULT"
+          echo "docs-ci=$DOCS_RESULT"
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.4
-
-      - name: Setup Node.js LTS
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: soroban-quorum-server/pnpm-lock.yaml
-
-      - name: Install backend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Run database migrations
-        run: pnpm db:migrate
-
-      - name: Run PostgreSQL integration test suite
-        run: pnpm test:integration
-
-  # Job 4: Validates the independent React + Vite console in soroban-quorum-client/ via
-  # frozen-lockfile pnpm install, strict TypeScript typechecking, ESLint, and Vite
-  # production bundling (no client test script is defined in package.json yet).
-  frontend:
-    name: Frontend Typecheck, Lint & Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: soroban-quorum-client
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 9.15.4
-
-      - name: Setup Node.js LTS
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: soroban-quorum-client/pnpm-lock.yaml
-
-      - name: Install frontend dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: TypeScript typecheck
-        run: pnpm typecheck
-
-      - name: ESLint check
-        run: pnpm lint
-
-      - name: Production Vite build
-        run: pnpm build
+          if [ "$SERVER_RESULT" != "success" ] || [ "$CLIENT_RESULT" != "success" ] || [ "$DOCS_RESULT" != "success" ]; then
+            echo "::error::One or more required CI workflows failed, were cancelled, or did not succeed."
+            exit 1
+          fi

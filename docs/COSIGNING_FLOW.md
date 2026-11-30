@@ -1,34 +1,68 @@
 # Soroban Quorum — Asynchronous Co-Signing Flow
 
-## End-to-End 12-Step Vertical Slice
+**Last Updated:** 2026-11-30  
+**Status:** Active Engineering Walkthrough (Verified Against `CoSigningService`)  
+**Scope:** End-to-end Phase 1 co-signing lifecycle, session resumption, assembly, re-simulation, and submission
 
-1. **Register Smart Account (`POST /v1/smart-accounts`):** Operator supplies `(networkPassphrase, contractId, label, optional initial participants)`. API validates `StrKey.isValidContract(contractId)`, queries Soroban RPC `getContractData(LedgerKeyContractInstance)` to fetch the live WASM hash, resolves `authDigestScheme` (`preimage-v1` vs `legacy-concat`), and verifies the passphrase against RPC `getNetwork()`.
-2. **Simulate Transaction Client/Initiator-Side:** Initiator constructs a Soroban contract invocation (e.g., `SAC.transfer` or smart account call) and simulates it with Soroban RPC to get simulated `SorobanAuthorizationEntry[]`.
-3. **Create Signing Request (`POST /v1/signing-requests`):**
-   - Server parses `hostFunctionXdr` and `authEntryXdrs` (or extracts them from an unsigned simulated transaction envelope).
-   - Rejects `sorobanCredentialsAddressWithDelegates` (`CAP-71-01` unsupported upstream).
-   - Inspects every invocation node for the 11 `WALLET_MUTATION_FUNCTIONS` (`execute`, `upgrade`, `add_signer`, `add_context_rule`, etc.) and blocks creation unless `allowWalletMutation: true` is explicitly acknowledged.
-   - Enforces `signatureExpirationLedger >= latestLedger + AUTH_EXPIRATION_MIN_BUFFER_LEDGERS` (unless test/override configured transparently).
-   - Computes host-exact `signature_payload` (`buildAuthorizationEntryPreimage`, `CAP-71` `ADDRESS_V2`) and `authDigest` (`preimage-v1` or `legacy-concat`).
-   - Computes `frozen_context_hash` and persists atomically inside a PostgreSQL transaction.
-4. **Open / Reload Signing Session (`POST /v1/signing-requests/:id/sessions`):** Creates or fetches a persistent `SigningSession` backed by PostgreSQL so signers on different machines/timezones can resume hours later.
-5. **Independent Signing (Ed25519 / Delegated `G...` / Same-`rpId` WebAuthn):**
-   - Initiator/co-signer fetches `authDigestHex`, `signaturePayloadHex`, and human-readable decoded summary.
-   - **Ed25519 External:** Signs `Buffer.from(authDigestHex, "hex")` locally (CLI/hardware/keypair) and sends 64-byte public signature.
-   - **Same-`rpId` WebAuthn Passkey:** Browser under configured `rpId` triggers `navigator.credentials.get({ challenge: authDigestBytes })` and submits `(authenticatorData, clientDataJSON, rawSignature)`.
-   - **Delegated `G...`:** Co-signer constructs/receives the nested `SorobanAuthorizationEntry` invoking `contractId.__check_auth(delegatedAuthArgs)` (with its own `delegatedNonce` & `delegatedExpiration`), signs it with `authorizeEntry` / Freighter / Varial SEP-43, and submits the signed nested `SorobanAuthorizationEntry` XDR.
-6. **Server-Side Cryptographic Verification (`POST /v1/signing-requests/:id/signatures`):** Inside `db.transaction` with `SELECT ... FOR UPDATE`:
-   - Re-checks `frozen_context_hash` and `status IN ('OPEN', 'READY')`.
-   - Checks `latestLedger < signatureExpirationLedger`.
-   - Verifies signature cryptographically (Ed25519 / P-256 + `origin` + `rpIdHash` + `challenge` / nested `Delegated` `authorizeEntry` check) **before** persisting `CollectedSignature`.
-   - Prevents duplicate/substituted signer entries and advances request status to `READY` when `collected >= requiredThreshold`.
-7. **Reload & Assemble (`POST /v1/signing-requests/:id/assemble`):**
-   - Reloads all records from PostgreSQL.
-   - **Zero-trust re-verification:** Re-verifies every persisted signature against the frozen `authDigest` before trusting DB state.
-   - Writes canonical host-sorted `AuthPayload { context_rule_ids, signers }` (putting `Buffer.alloc(0)` for Delegated signers) onto the root `SorobanAuthorizationEntry` and appends any signed nested `Delegated` auth entries in deterministic order.
-8. **Re-Simulate Outer Transaction (`POST /v1/signing-requests/:id/resimulate`):**
-   - Builds a fresh `TransactionBuilder` using the fee-payer's **current** ledger sequence number (which may have incremented dozens of times while co-signing!).
-   - Calls `rpc.simulateTransaction` + `rpc.assembleTransaction`, which preserves `existingAuth` verbatim while refreshing `SorobanTransactionData` (footprint, CPU/mem instructions, resource fee).
-   - Persists `TransactionAttempt` (`RESIMULATED`) and returns the ready envelope XDR for fee-payer outer signing (or `{ func, auth }` for OpenZeppelin Relayer).
-9. **Submit & Confirm (`POST /v1/signing-requests/:id/submit`):**
-   - Verifies request state & expiry, submits signed envelope via Soroban RPC (or OpenZeppelin Relayer `{ func, auth }`), polls transaction confirmation, transitions `SigningRequest` to `EXECUTED` or `FAILED`, and appends hash-chained `AuditEvent`.
+---
+
+## 1. Purpose
+
+This document traces the concrete lifecycle executed by `CoSigningService` (`soroban-quorum-server/src/services/co-signing-service.ts`), `soroban-quorum-server/src/integrations/stellar/`, and `expiration-worker.ts` (`soroban-quorum-server/src/workers/expiration-worker.ts`).
+
+Visual references: [Async Co-Signing Sequence](./diagrams/png/sequence-async-cosigning.png), [Creation Sequence](./diagrams/png/sequence-signing-request-creation.png), [Signer Verification Sequence](./diagrams/png/sequence-signing-methods.png), [Assembly, Re-Simulation & Submission](./diagrams/png/sequence-assembly-resim-submit.png).
+
+---
+
+## 2. End-to-End Lifecycle Steps
+
+1. **Register Smart Account (`POST /v1/smart-accounts`):**
+   - Operator supplies `{ contractId, label, networkPassphrase?, authDigestSchemeOverride? }`.
+   - Server validates `contractId` (`/^C[A-Z2-7]{55}$/`) and ensures `networkPassphrase === config.stellarNetworkPassphrase`.
+   - `StellarRpcClient` checks `getNetwork()` passphrase and calls `getContractData(LedgerKeyContractInstance)` (`src/integrations/stellar/rpc-client.ts`) to read live WASM hash.
+   - Maps known hashes via `KNOWN_AUTH_DIGEST_SCHEMES` (`legacy-concat` for `1b5f...` / `203e...`; `preimage-v1` for `c514...`), or requires `authDigestSchemeOverride` for unknown WASMs.
+   - Persists `smart_accounts` and appends `SMART_ACCOUNT_REGISTERED` audit event.
+
+2. **Simulate Invocation Client/Initiator-Side:**
+   - Proposer builds a Soroban invocation externally (Stellar CLI, SDK script, or wallet) and simulates it with Soroban RPC to obtain `simulatedTransactionXdr` OR `(hostFunctionXdr, authEntryXdrs)`.
+
+3. **Create & Freeze Signing Request (`POST /v1/signing-requests`):**
+   - Extracts `hostFunctionXdr` and `SorobanAuthorizationEntry[]` filtered to `account.contractId` (note: non-smart-account entries are currently dropped; see [OPD-05](./OPEN_PRODUCT_DECISIONS.md#opd-05--multi-entry-transactions-and-external-co-authorized-contracts)).
+   - Rejects `sorobanCredentialsAddressWithDelegates` (`CAP-71-01`).
+   - Checks live SmartAccount WASM hash matches `smart_accounts.currentWasmHash` (`422 AUTHORIZATION_INTEGRITY_ERROR` if drifted).
+   - Runs `inspectWalletMutations` recursively over invocations against the 11 `WALLET_MUTATION_FUNCTIONS`; rejects (`400`) unless `allowWalletMutation: true`.
+   - Validates `signatureExpirationLedger >= latestLedger + AUTH_EXPIRATION_MIN_BUFFER_LEDGERS` (`120` default), or `> latestLedger` if `allowShortExpirationForTest: true`.
+   - Validates `requiredThreshold <= participants.length` and unique `signer_fingerprint` per participant.
+   - Computes `signaturePayload` (`buildAuthorizationEntryPreimage`), `authDigest` (`legacy-concat` or `preimage-v1`), and SHA-256 `frozenContextHash`.
+   - Inserts `signing_requests` (`OPEN`), `authorization_entries`, `signing_participants`, initial `ACTIVE` `signing_sessions` (`createdBy: "initiator"`), and `SIGNING_REQUEST_CREATED` audit event.
+
+4. **Open Additional Signing Sessions (`POST /v1/signing-requests/:id/sessions`):**
+   - Verifies request exists and `status IN ('OPEN', 'READY')` (`409` otherwise).
+   - Inserts a new `ACTIVE` `signing_sessions` row (`SIGNING_SESSION_OPENED`) so distributed co-signers can resume and act independently hours or days later.
+
+5. **Submit Heterogeneous Partial Signatures (`POST /v1/signing-requests/:id/signatures`):**
+   - Inside `db.transaction` with `SELECT ... FOR UPDATE` on `signing_requests`:
+     - Verifies `status IN ('OPEN', 'READY')` (`409`), `latestLedger < targetEntry.signatureExpirationLedger` (`410`), and frozen context + `expectedFrozenContextHash` equality (`422`).
+     - Verifies signer fingerprint exists in `signing_participants` (`422`) and has not already signed this `authorizationEntryId` (`409`).
+     - Verifies `targetEntry.authDigestHex` matches stored digest (`422`).
+     - Runs type-specific off-chain verifier (`Ed25519` / `WebAuthn P-256` / `Delegated G... __check_auth`).
+     - Persists `collected_signatures`, appends `SIGNATURE_COLLECTED`, and if every entry now has `>= requiredThreshold` unique verified signers, updates `signing_requests.status = 'READY'` (`SIGNING_REQUEST_READY`).
+   - **Known Expiry Defect:** If `latestLedger >= expirationLedger`, throwing `ExpiredAuthorizationError` inside the DB transaction rolls back the `EXPIRED` update; background worker persists `EXPIRED` on its next sweep.
+
+6. **Zero-Trust Reload & Canonical Assembly (`POST /v1/signing-requests/:id/assemble`):**
+   - Locks `signing_requests` (`FOR UPDATE`), verifies `status IN ('OPEN', 'READY')` and expiry (`410`), re-computes `frozenContextHash` (`422`).
+   - Ensures every `authorization_entries` row has `>= requiredThreshold` signatures (`409`).
+   - **Mathematically re-verifies every persisted signature** (`verifyEd25519ExternalSignature`, `verifyWebAuthnSignature`, or `verifyDelegatedAuthEntry` against `latestLedger`).
+   - Builds `AuthPayload { context_rule_ids, signers }` sorted strictly by Soroban host-order `compareScVal` (`content before length` for `ScBytes`), inserts `Buffer.alloc(0)` for each `Delegated G...` signer, writes credentials onto the smart-account entry, and appends signed nested `DELEGATED_G` `SorobanAuthorizationEntry` items.
+   - Stores `lastAssembledAuthXdrs` on `sessionId` (if provided) and appends `AUTHORIZATION_ASSEMBLED`.
+
+7. **Outer Fee-Payer Re-Simulation (`POST /v1/signing-requests/:id/resimulate`):**
+   - Invokes `assembleAuthorization`, then queries RPC `getAccount(feePayerAddress)` (fresh sequence number) and executes `simulateTransaction` + `rpc.assembleTransaction`.
+   - Refreshing `SorobanTransactionData` (footprint, instructions, resource fee) preserves inner co-signer `auth[]` untouched.
+   - Persists `transaction_attempts` (`RESIMULATED`) and `TRANSACTION_RESIMULATED`.
+
+8. **Submit & Confirm (`POST /v1/signing-requests/:id/submit`):**
+   - Invokes `assembleAuthorization` cleanly.
+   - **Channel `RPC`:** Requires `signedTransactionXdr`; decodes envelope and enforces **exact** 1 `invokeHostFunction` op with byte-for-byte identical `func` XDR and `auth[]` XDRs (`422` otherwise). Sends tx via `sendTransaction` and polls `getTransaction` every `1500ms` up to `45_000ms`. Persists `transaction_attempts` (`SUCCESS` | `FAILED` | `TIMEOUT`), sets `signing_requests.status` (`EXECUTED` | `FAILED` | `SUBMITTED`), marks passed `sessionId` `COMPLETED` only on `SUCCESS`, and appends audit event. Throws `502` *after* commit if `FAILED`.
+   - **Channel `RELAYER`:** Requires `RELAYER_URL`; posts `{ func, auth }` to `OpenZeppelinRelayerClient`, persists `transaction_attempts` (`SUBMITTED`), sets `signing_requests.status = 'SUBMITTED'`, logs `TRANSACTION_SUBMITTED_RELAYER`.
+   - **Known Gaps:** No background poller transitions `SUBMITTED` -> `EXECUTED`/`FAILED`, and concurrent `/submit` calls are not locked across network submission ([OPD-03](./OPEN_PRODUCT_DECISIONS.md#opd-03--post-submission-submitted-reconciliation-and-failed-retry-policy)).

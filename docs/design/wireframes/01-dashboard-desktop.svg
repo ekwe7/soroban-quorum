@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <title>WF-01 Desktop: Main Dashboard and Signing Request Queue</title>
+  <rect x="0" y="0" width="1200" height="760" fill="#F8FAFC"/>
+  <!-- Left Navigation Rail -->
+  <rect x="0" y="0" width="224" height="760" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="20" y="34" font-family="Inter, Arial, sans-serif" font-size="16" font-weight="700" fill="#0F172A">Soroban Quorum</text>
+  <text x="20" y="52" font-family="monospace" font-size="11" fill="#64748B">Phase 1 Operations Console</text>
+  <!-- Nav Items -->
+  <rect x="12" y="76" width="200" height="36" rx="6" fill="#EFF6FF"/>
+  <text x="24" y="99" font-family="Inter, Arial, sans-serif" font-size="13" font-weight="600" fill="#1D4ED8">1. Overview</text>
+  <text x="24" y="139" font-family="Inter, Arial, sans-serif" font-size="13" fill="#475569">Smart Accounts (/accounts)</text>
+  <text x="24" y="175" font-family="Inter, Arial, sans-serif" font-size="13" fill="#475569">Signing Requests (/requests)</text>
+  <text x="24" y="211" font-family="Inter, Arial, sans-serif" font-size="13" fill="#475569">Settings (/settings)</text>
+  <circle cx="206" cy="94" r="10" fill="#1D4ED8"/><text x="206" y="98" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">1</text>
+
+  <!-- Top Ledger Status Bar -->
+  <rect x="224" y="0" width="976" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="244" y="16" width="134" height="24" rx="12" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="311" y="32" text-anchor="middle" font-family="monospace" font-size="11" fill="#334155">Stellar Testnet</text>
+  <rect x="390" y="16" width="212" height="24" rx="12" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="496" y="32" text-anchor="middle" font-family="monospace" font-size="11" font-weight="600" fill="#065F46">Ready • Ledger #6005036</text>
+  <rect x="1084" y="14" width="92" height="28" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="1130" y="32" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#0F172A">Refresh</text>
+  <circle cx="614" cy="28" r="10" fill="#1D4ED8"/><text x="614" y="32" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">2</text>
+
+  <!-- Page Header & CTAs -->
+  <text x="252" y="96" font-family="sans-serif" font-size="20" font-weight="700" fill="#0F172A">Operations Overview</text>
+  <text x="252" y="116" font-family="sans-serif" font-size="13" fill="#475569">Active smart-account authorization queue, expiration margins, and quorum status</text>
+  <rect x="836" y="80" width="164" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="918" y="102" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">+ Register Account</text>
+  <rect x="1012" y="80" width="164" height="36" rx="6" fill="#1D4ED8"/>
+  <text x="1094" y="102" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">+ New Request</text>
+
+  <!-- Queue Summary Strip -->
+  <rect x="252" y="138" width="296" height="78" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="270" y="162" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">OPEN (NEEDS SIGNATURES)</text>
+  <text x="270" y="196" font-family="monospace" font-size="24" font-weight="700" fill="#1E40AF">3</text>
+  <rect x="564" y="138" width="296" height="78" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="582" y="162" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">READY TO EXECUTE</text>
+  <text x="582" y="196" font-family="monospace" font-size="24" font-weight="700" fill="#065F46">1</text>
+  <rect x="876" y="138" width="300" height="78" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="894" y="162" font-family="sans-serif" font-size="12" font-weight="600" fill="#475569">EXPIRING &lt; 120 LEDGERS</text>
+  <text x="894" y="196" font-family="monospace" font-size="24" font-weight="700" fill="#92400E">1</text>
+  <circle cx="534" cy="154" r="10" fill="#1D4ED8"/><text x="534" y="158" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#FFFFFF">3</text>
+
+  <!-- Signing Requests Table -->
+  <rect x="252" y="236" width="924" height="330" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="266" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">4. Signing Requests Queue</text>
+  <rect x="740" y="246" width="220" height="28" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="752" y="264" font-family="sans-serif" font-size="12" fill="#64748B">Filter title / contract / hash...</text>
+  <rect x="972" y="246" width="184" height="28" rx="6" fill="#F1F5F9"/>
+  <text x="1064" y="264" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#334155">All | Open | Ready | Final</text>
+
+  <!-- Table Header -->
+  <rect x="253" y="286" width="922" height="34" fill="#F1F5F9"/>
+  <text x="272" y="307" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">REQUEST TITLE / FROZEN HASH</text>
+  <text x="550" y="307" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">SMART ACCOUNT</text>
+  <text x="730" y="307" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">STATUS</text>
+  <text x="860" y="307" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">QUORUM</text>
+  <text x="970" y="307" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">EXPIRATION</text>
+
+  <!-- Row 1 -->
+  <line x1="252" y1="320" x2="1176" y2="320" stroke="#E2E8F0"/>
+  <text x="272" y="346" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Transfer 500 XLM to Operations</text>
+  <text x="272" y="364" font-family="monospace" font-size="11" fill="#64748B">hash: a8f3c2...91b0</text>
+  <text x="550" y="352" font-family="monospace" font-size="12" fill="#334155">CDDCWY...VXQU</text>
+  <rect x="730" y="338" width="66" height="22" rx="11" fill="#ECFDF5"/><text x="763" y="353" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#065F46">READY</text>
+  <text x="860" y="352" font-family="monospace" font-size="12" font-weight="700" fill="#065F46">2 / 2</text>
+  <text x="970" y="352" font-family="monospace" font-size="12" fill="#334155">#6005250 (~18m)</text>
+
+  <!-- Row 2 (Mutation Guard) -->
+  <line x1="252" y1="380" x2="1176" y2="380" stroke="#E2E8F0"/>
+  <text x="272" y="406" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Add Backup Ed25519 Signer</text>
+  <rect x="462" y="392" width="118" height="20" rx="4" fill="#FEF2F2" stroke="#FECACA"/><text x="521" y="406" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="700" fill="#991B1B">MUTATION GUARD</text>
+  <text x="272" y="424" font-family="monospace" font-size="11" fill="#64748B">fn: add_signer</text>
+  <text x="550" y="412" font-family="monospace" font-size="12" fill="#334155">CDDCWY...VXQU</text>
+  <rect x="730" y="398" width="58" height="22" rx="11" fill="#EFF6FF"/><text x="759" y="413" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#1E40AF">OPEN</text>
+  <text x="860" y="412" font-family="monospace" font-size="12" font-weight="700" fill="#1E40AF">1 / 3</text>
+  <text x="970" y="412" font-family="monospace" font-size="12" fill="#92400E">#6005110 (~6m)</text>
+
+  <!-- Row 3 -->
+  <line x1="252" y1="440" x2="1176" y2="440" stroke="#E2E8F0"/>
+  <text x="272" y="466" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">USDC Vendor Settlement</text>
+  <text x="550" y="466" font-family="monospace" font-size="12" fill="#334155">CAJIBD...VFXJ</text>
+  <rect x="730" y="452" width="84" height="22" rx="11" fill="#F1F5F9"/><text x="772" y="467" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">EXECUTED</text>
+  <text x="860" y="466" font-family="monospace" font-size="12" fill="#475569">2 / 2</text>
+  <text x="970" y="466" font-family="monospace" font-size="12" fill="#64748B">Ledger #6004990</text>
+
+  <!-- Row 4 -->
+  <line x1="252" y1="496" x2="1176" y2="496" stroke="#E2E8F0"/>
+  <text x="272" y="524" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Stale Liquidity Allowance</text>
+  <text x="550" y="524" font-family="monospace" font-size="12" fill="#334155">CDDCWY...VXQU</text>
+  <rect x="730" y="510" width="96" height="22" rx="11" fill="#FEF2F2"/><text x="778" y="525" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#991B1B">INVALIDATED</text>
+  <text x="860" y="524" font-family="monospace" font-size="12" fill="#64748B">1 / 2</text>
+  <text x="970" y="524" font-family="sans-serif" font-size="12" fill="#991B1B">WASM Scheme Drift</text>
+
+  <!-- Bottom SmartAccounts Strip -->
+  <rect x="252" y="586" width="924" height="142" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="616" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">5. Registered SmartAccounts Strip (Quick Jump to /accounts/:id)</text>
+  <rect x="272" y="634" width="424" height="74" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="288" y="656" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Main DAO Treasury</text>
+  <rect x="574" y="640" width="106" height="20" rx="10" fill="#ECFDF5"/><text x="627" y="654" text-anchor="middle" font-family="monospace" font-size="10" font-weight="700" fill="#065F46">preimage-v1</text>
+  <text x="288" y="678" font-family="monospace" font-size="11" fill="#475569">CDDCWYSGFW...PLVXQU</text>
+  <text x="288" y="696" font-family="monospace" font-size="10" fill="#64748B">wasm: c514d35e...b9e1</text>
+  <rect x="716" y="634" width="440" height="74" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="732" y="656" font-family="sans-serif" font-size="13" font-weight="600" fill="#0F172A">Legacy Operations Vault</text>
+  <rect x="1032" y="640" width="108" height="20" rx="10" fill="#EFF6FF"/><text x="1086" y="654" text-anchor="middle" font-family="monospace" font-size="10" font-weight="700" fill="#1E40AF">legacy-concat</text>
+  <text x="732" y="678" font-family="monospace" font-size="11" fill="#475569">CAJIBDPKE6...227VFXJ</text>
+  <text x="732" y="696" font-family="monospace" font-size="10" fill="#64748B">wasm: 203e2970...c9fec6f</text>
+</svg>

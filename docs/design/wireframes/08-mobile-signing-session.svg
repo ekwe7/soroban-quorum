@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 820" width="920" height="820">
+  <title>WF-08 Mobile (390px Frames): Co-Signer List, Passkey Signing Session, and Error State</title>
+  <rect x="0" y="0" width="920" height="820" fill="#E2E8F0"/>
+  <text x="28" y="34" font-family="sans-serif" font-size="16" font-weight="700" fill="#0F172A">Mobile Responsive Layouts (390px Viewports — Pages 05, 07, 11, 16)</text>
+
+  <!-- Frame 1: Mobile Signing Requests List -->
+  <rect x="28" y="54" width="276" height="734" rx="18" fill="#F8FAFC" stroke="#64748B" stroke-width="2"/>
+  <rect x="29" y="55" width="274" height="52" rx="14" fill="#FFFFFF"/>
+  <text x="46" y="86" font-family="sans-serif" font-size="13" font-weight="700" fill="#0F172A">☰ Soroban Quorum</text>
+  <text x="218" y="86" font-family="monospace" font-size="10" fill="#065F46">#6005036</text>
+  <text x="44" y="132" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">1. Mobile Queue</text>
+
+  <!-- Stacked Card 1 -->
+  <rect x="42" y="148" width="248" height="114" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="56" y="170" font-family="sans-serif" font-size="13" font-weight="700" fill="#0F172A">Add Hardware Signer</text>
+  <rect x="56" y="180" width="98" height="18" rx="4" fill="#FEF2F2"/><text x="105" y="193" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="700" fill="#991B1B">MUTATION GUARD</text>
+  <rect x="164" y="180" width="52" height="18" rx="9" fill="#EFF6FF"/><text x="190" y="193" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="700" fill="#1E40AF">OPEN</text>
+  <text x="56" y="218" font-family="monospace" font-size="11" fill="#334155">Quorum: 1 / 2 • CDDC...VXQU</text>
+  <text x="56" y="242" font-family="monospace" font-size="11" fill="#92400E">Expires #6005110 (~6m)</text>
+
+  <!-- Stacked Card 2 -->
+  <rect x="42" y="274" width="248" height="96" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="56" y="298" font-family="sans-serif" font-size="13" font-weight="700" fill="#0F172A">Transfer 500 XLM</text>
+  <rect x="56" y="308" width="58" height="18" rx="9" fill="#ECFDF5"/><text x="85" y="321" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="700" fill="#065F46">READY</text>
+  <text x="56" y="346" font-family="monospace" font-size="11" fill="#065F46">Quorum: 2 / 2 • Ready to Exec</text>
+
+  <!-- Frame 2: Mobile WebAuthn Passkey Approval Session (Primary Phone Flow) -->
+  <rect x="322" y="54" width="276" height="734" rx="18" fill="#F8FAFC" stroke="#1D4ED8" stroke-width="2"/>
+  <rect x="323" y="55" width="274" height="52" rx="14" fill="#FFFFFF"/>
+  <text x="338" y="86" font-family="sans-serif" font-size="12" font-weight="700" fill="#0F172A">← Request • Session 92b4</text>
+  <text x="338" y="132" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">2. Mobile Passkey Sign</text>
+
+  <!-- Compact Mutation Alert -->
+  <rect x="336" y="146" width="248" height="60" rx="8" fill="#FEF2F2" stroke="#FECACA"/>
+  <text x="348" y="168" font-family="sans-serif" font-size="11" font-weight="700" fill="#991B1B">MUTATION: add_signer</text>
+  <text x="348" y="186" font-family="sans-serif" font-size="10" fill="#7F1D1D">Review target contract before FaceID/TouchID.</text>
+
+  <!-- Context Summary Card -->
+  <rect x="336" y="218" width="248" height="148" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="350" y="242" font-family="sans-serif" font-size="12" font-weight="700" fill="#0F172A">Frozen Context Summary</text>
+  <text x="350" y="264" font-family="monospace" font-size="10" fill="#334155">Account: CDDCWY...PLVXQU</text>
+  <text x="350" y="284" font-family="monospace" font-size="10" fill="#334155">Digest: 9e14f70c...4d8e1a22</text>
+  <text x="350" y="304" font-family="monospace" font-size="10" fill="#065F46">Quorum: 1 / 2 Verified</text>
+  <text x="350" y="324" font-family="monospace" font-size="10" fill="#92400E">Exp: #6005110 (~6m left)</text>
+  <text x="350" y="348" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">▸ View Full Decoded Args / XDR</text>
+
+  <!-- Passkey Action Box -->
+  <rect x="336" y="382" width="248" height="196" rx="8" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="350" y="406" font-family="sans-serif" font-size="12" font-weight="700" fill="#0F172A">Method: Passkey (WebAuthn)</text>
+  <text x="350" y="428" font-family="monospace" font-size="10" fill="#475569">Origin: https://quorum.example</text>
+  <rect x="350" y="442" width="220" height="34" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="360" y="463" font-family="monospace" font-size="11" fill="#0F172A">Bob Passkey (04b1...88) ▾</text>
+  <text x="350" y="500" font-family="sans-serif" font-size="10" fill="#64748B">Triggers navigator.credentials.get</text>
+  <text x="350" y="516" font-family="sans-serif" font-size="10" fill="#64748B">(Planned Phase 1.5 DOM flow).</text>
+
+  <!-- Sticky Mobile Bottom CTA -->
+  <rect x="323" y="704" width="274" height="82" rx="12" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <rect x="338" y="720" width="244" height="48" rx="8" fill="#1D4ED8"/>
+  <text x="460" y="749" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">Approve with Passkey</text>
+
+  <!-- Frame 3: Mobile Success & Error Recovery States -->
+  <rect x="616" y="54" width="276" height="734" rx="18" fill="#F8FAFC" stroke="#64748B" stroke-width="2"/>
+  <rect x="617" y="55" width="274" height="52" rx="14" fill="#FFFFFF"/>
+  <text x="632" y="86" font-family="sans-serif" font-size="12" font-weight="700" fill="#0F172A">3. Mobile States (Confirm / Error)</text>
+
+  <!-- Confirmed Card -->
+  <rect x="630" y="132" width="248" height="162" rx="8" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="646" y="160" font-family="sans-serif" font-size="14" font-weight="700" fill="#065F46">✓ Signature Verified</text>
+  <text x="646" y="184" font-family="sans-serif" font-size="11" fill="#065F46">WebAuthn P-256 + origin + rpIdHash</text>
+  <text x="646" y="202" font-family="sans-serif" font-size="11" fill="#065F46">passed server verification.</text>
+  <text x="646" y="226" font-family="monospace" font-size="11" font-weight="700" fill="#065F46">Status transitioned: READY (2/2)</text>
+  <rect x="646" y="244" width="216" height="34" rx="6" fill="#065F46"/>
+  <text x="754" y="265" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">Return to Request</text>
+
+  <!-- Error State Card -->
+  <rect x="630" y="324" width="248" height="214" rx="8" fill="#FEF2F2" stroke="#FCA5A5"/>
+  <text x="646" y="352" font-family="sans-serif" font-size="14" font-weight="700" fill="#991B1B">✕ Passkey Verification Failed</text>
+  <text x="646" y="376" font-family="monospace" font-size="11" fill="#7F1D1D">422 AUTHORIZATION_INTEGRITY_ERROR</text>
+  <text x="646" y="400" font-family="sans-serif" font-size="11" fill="#7F1D1D">Assertion origin or rpIdHash did not</text>
+  <text x="646" y="418" font-family="sans-serif" font-size="11" fill="#7F1D1D">match WEBAUTHN_ALLOWED_ORIGINS.</text>
+  <rect x="646" y="446" width="216" height="36" rx="6" fill="#991B1B"/>
+  <text x="754" y="469" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#FFFFFF">Reload Request Context</text>
+  <rect x="646" y="492" width="216" height="32" rx="6" fill="#FFFFFF" stroke="#FCA5A5"/>
+  <text x="754" y="512" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#991B1B">View Audit Activity</text>
+</svg>

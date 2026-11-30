@@ -1,0 +1,97 @@
+name: Documentation CI
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  # Lightweight hygiene & documentation check without heavyweight installs:
+  # rejects tracked secrets/key files or hardcoded Stellar S... seeds in src/,
+  # and verifies relative Markdown file links & heading anchors across README.md and docs/.
+  docs-and-hygiene:
+    name: Documentation Links & Secret Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check for tracked secret files or hardcoded Stellar secret seeds
+        run: |
+          secret_files=$(git ls-files | grep -E '(^|/)(\.env(\..+)?|id_rsa.*|.*\.(pem|key|p12))$' | grep -vE '\.env\.example$' || true)
+          if [ -n "$secret_files" ]; then
+            echo "::error::Tracked secret-like file(s) detected:"
+            echo "$secret_files"
+            exit 1
+          fi
+
+          if git ls-files 'soroban-quorum-server/src/**' 'soroban-quorum-client/src/**' | xargs -r grep -nE '["'\'']S[A-Z2-7]{55}["'\'']'; then
+            echo "::error::Potential Stellar secret seed literal found in source tree"
+            exit 1
+          fi
+
+      - name: Validate local Markdown links, SVG references & heading anchors
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+
+          root = Path(".")
+          md_files = []
+          if (root / "README.md").exists():
+              md_files.append(root / "README.md")
+          if (root / "docs").exists():
+              md_files.extend(sorted((root / "docs").rglob("*.md")))
+
+          def github_slug(heading: str) -> str:
+              cleaned = re.sub(r'[`*~]', '', heading.strip().lower())
+              return ''.join(c if (c.isalnum() or c in '-_') else ('-' if c == ' ' else '') for c in cleaned)
+
+          headings_map = {}
+          for path in md_files:
+              slugs, seen, in_code = [], {}, False
+              for line in path.read_text(encoding="utf-8").splitlines():
+                  if line.strip().startswith("```"):
+                      in_code = not in_code
+                      continue
+                  if in_code:
+                      continue
+                  m = re.match(r'^#{1,6}\s+(.+)$', line)
+                  if m:
+                      base = github_slug(m.group(1))
+                      idx = seen.get(base, 0)
+                      seen[base] = idx + 1
+                      slugs.append(base if idx == 0 else f"{base}-{idx}")
+              headings_map[path.resolve()] = set(slugs)
+
+          broken = []
+          checked = 0
+          for path in md_files:
+              rel = path.as_posix()
+              # Preserved historical Phase 1 implementation snapshot contains pre-reorg paths
+              if rel == "docs/PHASE_1_IMPLEMENTATION_REPORT.md":
+                  continue
+              text = re.sub(r'```.*?```', '', path.read_text(encoding="utf-8"), flags=re.S)
+              for match in re.finditer(r'!?\[([^\]]*)\]\(([^)]+)\)', text):
+                  target = match.group(2).strip()
+                  # Do not fail CI on external URLs or out-of-repo local research dossiers
+                  if target.startswith(("http://", "https://", "mailto:")):
+                      continue
+                  if "stellar_soroban_quorum_technical_validation" in target:
+                      continue
+                  checked += 1
+                  path_part, _, frag = target.partition("#")
+                  target_path = path.resolve() if path_part == "" else (path.parent / path_part).resolve()
+                  if not target_path.exists():
+                      broken.append((rel, target, "missing target"))
+                  elif frag and target_path.suffix == ".md" and frag not in headings_map.get(target_path, set()):
+                      broken.append((rel, target, f"missing anchor #{frag}"))
+
+          print(f"Checked {checked} local documentation links across {len(md_files)} Markdown files.")
+          if broken:
+              for rel, target, reason in broken:
+                  print(f"::error file={rel}::Broken local reference '{target}' ({reason})")
+              sys.exit(1)
+          PY

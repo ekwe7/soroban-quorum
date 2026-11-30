@@ -24,6 +24,12 @@ Self-hosted, zero-custody multi-party authorization and governance coordination 
 
 ```text
 soroban-quorum/
+├── .github/
+│   └── workflows/               # Modular reusable GitHub Actions CI (workflow_call)
+│       ├── ci.yml               # Orchestrator & branch-protection gate ("All checks passed")
+│       ├── server-ci.yml        # Backend build, typecheck, lint, unit & PostgreSQL 16 integration tests
+│       ├── client-ci.yml        # Frontend typecheck, lint & Vite production build
+│       └── docs-ci.yml          # Secret hygiene, Markdown link & heading anchor validation
 ├── soroban-quorum-server/       # Independent Fastify API, Worker, Stellar XDR/RPC & Drizzle DB
 │   ├── src/
 │   │   ├── config/              # Zod env config & log redaction
@@ -37,12 +43,27 @@ soroban-quorum/
 │   │   ├── app.ts               # Fastify app builder
 │   │   ├── server.ts            # API HTTP entrypoint
 │   │   └── worker.ts            # Standalone worker entrypoint
-│   └── tests/                   # Unit, API+PostgreSQL integration & Testnet TC-01..TC-07 tests
-├── soroban-quorum-client/       # Independent React + Vite operator dashboard
-│   └── src/                     # UI components, typed API client & DTO types
+│   └── tests/
+│       ├── unit/                # Offline Stellar XDR/verifiers & audit hash-chain tests
+│       ├── integration/         # API+PostgreSQL integration & live Testnet TC-01..TC-07 tests
+│       └── fixtures/            # Ephemeral Testnet smart-account deployment fixtures
+├── soroban-quorum-client/       # Independent React 19 + Vite 8 operator dashboard
+│   └── src/
+│       ├── services/            # Typed REST API client
+│       ├── types/               # Backend DTO TypeScript types
+│       ├── App.tsx              # Phase 1 console prototype
+│       └── main.tsx             # React entrypoint
 ├── infrastructure/
-│   └── docker-compose.yml       # PostgreSQL 16 service definition
-└── docs/                        # Architecture, Domain Model, Security Model, ADRs & Reports
+│   └── docker-compose.yml       # PostgreSQL 16 service definition (host port 5437 -> 5432)
+├── docs/
+│   ├── README.md                # Master Documentation Index
+│   ├── design/                  # UI/UX specs, 17-page inventory, 6 user-flows/ & 8 SVG wireframes/
+│   ├── diagrams/
+│   │   ├── README.md            # Engineering Diagrams Index
+│   │   └── png/                 # 8 black-and-white PNG diagrams (ERD, use-case, class & sequences)
+│   └── *.md                     # PRD, Architecture, API, DB, Security, Testing, CI & Roadmap specs
+├── .gitignore
+└── README.md
 ```
 
 ---
@@ -119,3 +140,15 @@ Run inside **`soroban-quorum-client/`**:
   ```bash
   pnpm build && pnpm typecheck && pnpm lint
   ```
+
+---
+
+## Documentation
+
+Browse the full documentation, specifications, diagrams, and UI/UX wireframes starting at the **[Master Documentation Index](./docs/README.md)**:
+
+- **Product & Scope:** [Product Vision](./docs/PRODUCT_VISION.md) · [PRD](./docs/PRD.md) · [MVP Scope](./docs/MVP_SCOPE.md) · [User Journeys](./docs/USER_JOURNEYS.md) · [Open Decisions](./docs/OPEN_PRODUCT_DECISIONS.md)
+- **Engineering, API & Database:** [Architecture](./docs/ARCHITECTURE.md) · [Technical Design](./docs/TECHNICAL_DESIGN.md) · [API Specification](./docs/API_SPECIFICATION.md) · [Database Design](./docs/DATABASE_DESIGN.md) · [Security Model](./docs/SECURITY_MODEL.md)
+- **UI/UX Design & Diagrams:** [Design Overview](./docs/design/UI_UX_OVERVIEW.md) · [Page Inventory](./docs/design/PAGE_INVENTORY.md) · [Wireframes](./docs/design/WIREFRAMES.md) · [Engineering Diagrams](./docs/diagrams/README.md)
+- **Testing, CI & Roadmap:** [Testing Strategy](./docs/TESTING_STRATEGY.md) · [Traceability Matrix](./docs/REQUIREMENTS_TRACEABILITY.md) · [CI & GitHub Actions](./docs/CI_AND_GITHUB_ACTIONS.md) · [Implementation Roadmap](./docs/IMPLEMENTATION_ROADMAP.md) · [Deployment Guide](./docs/DEPLOYMENT_GUIDE.md)
+

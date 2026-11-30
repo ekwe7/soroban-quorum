@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" width="1200" height="800">
+  <title>WF-06 Desktop: Assemble, Outer Re-Simulation, Submission, and Attempt Outcomes</title>
+  <rect x="0" y="0" width="1200" height="800" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="224" height="800" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="20" y="34" font-family="sans-serif" font-size="16" font-weight="700" fill="#0F172A">Soroban Quorum</text>
+  <text x="24" y="175" font-family="sans-serif" font-size="13" font-weight="600" fill="#1D4ED8">Requests / Execute</text>
+  <rect x="224" y="0" width="976" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="252" y="34" font-family="monospace" font-size="12" fill="#065F46">Ready • Ledger #6005036 • Quorum: 2 / 2 Verified</text>
+
+  <text x="252" y="94" font-family="sans-serif" font-size="19" font-weight="700" fill="#0F172A">Assemble, Re-Simulate &amp; Submit (/requests/:id/execute)</text>
+
+  <!-- Step 1 & 2: Assemble + Resimulate (Page 13) -->
+  <rect x="252" y="116" width="452" height="390" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="144" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">1. Step 1-2: Assemble &amp; Re-Simulate (Page 13)</text>
+  <rect x="272" y="160" width="412" height="34" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="284" y="182" font-family="sans-serif" font-size="12" font-weight="600" fill="#065F46">✓ Zero-trust re-verification ready (2 auth entries assembled)</text>
+
+  <text x="272" y="218" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">Fee-Payer Account (G...) *</text>
+  <rect x="272" y="228" width="276" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="250" font-family="monospace" font-size="11" fill="#0F172A">GB7X...94Q2</text>
+  <rect x="560" y="228" width="124" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="572" y="250" font-family="monospace" font-size="11" fill="#0F172A">100000 stroops</text>
+
+  <rect x="272" y="276" width="412" height="38" rx="6" fill="#1D4ED8"/>
+  <text x="478" y="300" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">Re-Simulate with Fresh Sequence</text>
+
+  <text x="272" y="340" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">2. Latest Simulation Output (minResourceFee: 342,190 stroops)</text>
+  <rect x="272" y="350" width="412" height="106" rx="6" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="284" y="372" font-family="monospace" font-size="11" fill="#0F172A">assembledTransactionXdr: AAAAAgAAAAA... (Copy XDR)</text>
+  <text x="284" y="394" font-family="monospace" font-size="11" fill="#475569">Inner SmartAccount signatures remain untouched even if</text>
+  <text x="284" y="412" font-family="monospace" font-size="11" fill="#475569">fee-payer outer sequence number advances (TC-01).</text>
+
+  <!-- Step 3: Submission Channel & Confirm (Page 14) -->
+  <rect x="724" y="116" width="452" height="390" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="744" y="144" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">3. Step 3: Transaction Submission (Page 14)</text>
+  <rect x="744" y="160" width="200" height="30" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="844" y="179" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#1D4ED8">(•) Stellar RPC Submit</text>
+  <rect x="956" y="160" width="200" height="30" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="1056" y="179" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#475569">( ) OZ Relayer (Unverified)</text>
+
+  <rect x="744" y="204" width="412" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="950" y="227" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#0F172A">Sign Outer Envelope via Freighter/Varial (Planned)</text>
+  <text x="744" y="264" font-family="sans-serif" font-size="12" font-weight="600" fill="#334155">Or Paste Signed Transaction XDR *</text>
+  <rect x="744" y="274" width="412" height="90" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="756" y="296" font-family="monospace" font-size="11" fill="#64748B">AAAAAgAAAAA... (verified byte-for-byte on server)</text>
+
+  <rect x="744" y="378" width="412" height="40" rx="6" fill="#065F46"/>
+  <text x="950" y="403" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="700" fill="#FFFFFF">Verify &amp; Submit to Stellar Network</text>
+
+  <rect x="744" y="432" width="412" height="58" rx="6" fill="#ECFDF5" stroke="#A7F3D0"/>
+  <text x="758" y="454" font-family="sans-serif" font-size="12" font-weight="700" fill="#065F46">Outcome: EXECUTED at Ledger #6005038</text>
+  <text x="758" y="474" font-family="monospace" font-size="11" fill="#065F46">txHash: 312c1fa46bfb0a56c34aceb1...d83c (Copy)</text>
+
+  <!-- Attempts History Table -->
+  <rect x="252" y="524" width="924" height="248" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="554" font-family="sans-serif" font-size="15" font-weight="700" fill="#0F172A">4. Transaction Attempts History</text>
+  <rect x="253" y="570" width="922" height="32" fill="#F1F5F9"/>
+  <text x="272" y="590" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">TIMESTAMP</text>
+  <text x="430" y="590" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">CHANNEL</text>
+  <text x="530" y="590" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">STATUS</text>
+  <text x="650" y="590" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">TX HASH / FEE PAYER</text>
+  <text x="970" y="590" font-family="sans-serif" font-size="11" font-weight="700" fill="#475569">LEDGER / ERROR</text>
+
+  <line x1="252" y1="602" x2="1176" y2="602" stroke="#E2E8F0"/>
+  <text x="272" y="630" font-family="monospace" font-size="12" fill="#334155">14:27:12 UTC</text>
+  <text x="430" y="630" font-family="monospace" font-size="12" fill="#0F172A">RPC</text>
+  <rect x="530" y="614" width="78" height="22" rx="11" fill="#ECFDF5"/><text x="569" y="629" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#065F46">SUCCESS</text>
+  <text x="650" y="630" font-family="monospace" font-size="11" fill="#0F172A">tx: 312c1fa4...cb3d83c</text>
+  <text x="970" y="630" font-family="monospace" font-size="12" fill="#065F46">#6005038</text>
+
+  <line x1="252" y1="656" x2="1176" y2="656" stroke="#E2E8F0"/>
+  <text x="272" y="684" font-family="monospace" font-size="12" fill="#334155">14:26:40 UTC</text>
+  <text x="430" y="684" font-family="monospace" font-size="12" fill="#0F172A">RPC</text>
+  <rect x="530" y="668" width="96" height="22" rx="11" fill="#EFF6FF"/><text x="578" y="683" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#1E40AF">RESIMULATED</text>
+  <text x="650" y="684" font-family="monospace" font-size="11" fill="#475569">feePayer: GB7X...94Q2</text>
+  <text x="970" y="684" font-family="sans-serif" font-size="12" fill="#64748B">—</text>
+
+  <line x1="252" y1="710" x2="1176" y2="710" stroke="#E2E8F0"/>
+  <text x="272" y="738" font-family="monospace" font-size="12" fill="#334155">14:22:10 UTC</text>
+  <text x="430" y="738" font-family="monospace" font-size="12" fill="#0F172A">RPC</text>
+  <rect x="530" y="722" width="84" height="22" rx="11" fill="#FFFBEB"/><text x="572" y="737" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="700" fill="#92400E">TIMEOUT</text>
+  <text x="650" y="738" font-family="monospace" font-size="11" fill="#475569">tx: 8a12cc90...f219</text>
+  <text x="970" y="738" font-family="sans-serif" font-size="11" fill="#92400E">Check block explorer (OPD-03)</text>
+</svg>

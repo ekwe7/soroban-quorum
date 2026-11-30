@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 840" width="1200" height="840">
+  <title>WF-03 Desktop: Create Signing Request and Wallet Mutation Guard Modal</title>
+  <rect x="0" y="0" width="1200" height="840" fill="#F8FAFC"/>
+  <rect x="0" y="0" width="224" height="840" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="20" y="34" font-family="sans-serif" font-size="16" font-weight="700" fill="#0F172A">Soroban Quorum</text>
+  <text x="24" y="175" font-family="sans-serif" font-size="13" font-weight="600" fill="#1D4ED8">Signing Requests / New</text>
+  <rect x="224" y="0" width="976" height="56" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="252" y="34" font-family="monospace" font-size="12" fill="#065F46">Ready • Ledger #6005036 (Min Safe Expiration: #6005156)</text>
+
+  <text x="252" y="96" font-family="sans-serif" font-size="20" font-weight="700" fill="#0F172A">Create Signing Request (/requests/new)</text>
+
+  <!-- Left 8 Columns: Form Sections -->
+  <rect x="252" y="118" width="608" height="214" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="144" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">1. Target SmartAccount &amp; Title</text>
+  <rect x="272" y="158" width="568" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="180" font-family="sans-serif" font-size="12" fill="#0F172A">Main DAO Treasury (CDDCWY...PLVXQU • preimage-v1) ▾</text>
+  <rect x="272" y="206" width="568" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="228" font-family="sans-serif" font-size="12" fill="#475569">Title: Add Backup Hardware Signer (Rule #0)</text>
+  <rect x="272" y="254" width="568" height="60" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="276" font-family="sans-serif" font-size="12" fill="#64748B">Description (optional)...</text>
+
+  <rect x="252" y="346" width="608" height="218" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="374" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">2. Authorization XDR Source, Rule IDs &amp; Expiration</text>
+  <rect x="272" y="388" width="268" height="28" rx="6" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="406" y="406" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#1D4ED8">(•) Simulated Transaction XDR</text>
+  <rect x="552" y="388" width="288" height="28" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="696" y="406" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#475569">( ) HostFunction + AuthEntry XDRs</text>
+  <rect x="272" y="426" width="568" height="62" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="284" y="448" font-family="monospace" font-size="11" fill="#475569">AAAAAgAAAAD... (base64 simulatedTransactionXdr)</text>
+  <rect x="272" y="502" width="220" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="524" font-family="monospace" font-size="12" fill="#0F172A">contextRuleIds: [0]</text>
+  <rect x="506" y="502" width="334" height="36" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="518" y="524" font-family="monospace" font-size="12" fill="#0F172A">expirationLedger: 6005500 (&gt;= +120 ok)</text>
+
+  <rect x="252" y="578" width="608" height="240" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="272" y="606" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">3. Participants &amp; Quorum (Page 08 Builder)</text>
+  <rect x="272" y="620" width="170" height="32" rx="6" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="284" y="640" font-family="sans-serif" font-size="12" fill="#0F172A">Threshold: 2 of 3</text>
+  <rect x="690" y="620" width="150" height="32" rx="6" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="765" y="640" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="600" fill="#0F172A">+ Add Participant</text>
+  <rect x="272" y="664" width="568" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="284" y="690" font-family="monospace" font-size="11" fill="#0F172A">[ED25519_EXTERNAL] verifier: CD... • pubkey: 8a2f...10c</text>
+  <rect x="272" y="716" width="568" height="44" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="284" y="742" font-family="monospace" font-size="11" fill="#0F172A">[WEBAUTHN_EXTERNAL] verifier: CB... • pubkey04: 04b1...88</text>
+  <rect x="272" y="768" width="568" height="38" rx="6" fill="#F8FAFC" stroke="#CBD5E1"/>
+  <text x="284" y="791" font-family="monospace" font-size="11" fill="#0F172A">[DELEGATED_G] account: GD... • Label: Treasurer Freighter</text>
+
+  <!-- Right 4 Columns: Pre-flight Summary + Mutation Confirmation Gate -->
+  <rect x="878" y="118" width="298" height="310" rx="8" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <text x="896" y="146" font-family="sans-serif" font-size="14" font-weight="700" fill="#0F172A">4. Pre-Freeze Checklist</text>
+  <text x="896" y="176" font-family="sans-serif" font-size="12" fill="#065F46">✓ Account scheme: preimage-v1</text>
+  <text x="896" y="200" font-family="sans-serif" font-size="12" fill="#065F46">✓ Quorum: 2 of 3 unique signers</text>
+  <text x="896" y="224" font-family="sans-serif" font-size="12" fill="#065F46">✓ Buffer: +464 ledgers (&gt;= 120)</text>
+  <text x="896" y="252" font-family="sans-serif" font-size="11" fill="#64748B">Notice (OPD-05): Only SmartAccount auth</text>
+  <text x="896" y="268" font-family="sans-serif" font-size="11" fill="#64748B">entries matching contractId are frozen.</text>
+  <rect x="896" y="366" width="262" height="42" rx="6" fill="#1D4ED8"/>
+  <text x="1027" y="392" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="600" fill="#FFFFFF">Freeze &amp; Create Request</text>
+
+  <!-- Wallet Mutation Modal Preview -->
+  <rect x="878" y="446" width="298" height="372" rx="8" fill="#FFFFFF" stroke="#DC2626" stroke-width="2"/>
+  <rect x="879" y="447" width="296" height="46" rx="6" fill="#FEF2F2"/>
+  <text x="896" y="476" font-family="sans-serif" font-size="13" font-weight="700" fill="#991B1B">5. Wallet Mutation Confirm Modal</text>
+  <text x="896" y="514" font-family="sans-serif" font-size="12" fill="#0F172A">Triggered when server returns 400:</text>
+  <text x="896" y="534" font-family="sans-serif" font-size="12" fill="#475569">Detected privileged SmartAccount call:</text>
+  <rect x="896" y="548" width="262" height="42" rx="6" fill="#FEF2F2" stroke="#FECACA"/>
+  <text x="908" y="574" font-family="monospace" font-size="12" font-weight="700" fill="#991B1B">WALLET_MUTATION: add_signer</text>
+  <rect x="896" y="610" width="18" height="18" rx="3" fill="#FFFFFF" stroke="#0F172A"/>
+  <text x="922" y="624" font-family="sans-serif" font-size="11" fill="#0F172A">I understand this invocation modifies</text>
+  <text x="922" y="640" font-family="sans-serif" font-size="11" fill="#0F172A">SmartAccount signers or policies.</text>
+  <rect x="896" y="756" width="262" height="40" rx="6" fill="#B91C1C"/>
+  <text x="1027" y="780" text-anchor="middle" font-family="sans-serif" font-size="12" font-weight="700" fill="#FFFFFF">Confirm allowWalletMutation &amp; Retry</text>
+</svg>

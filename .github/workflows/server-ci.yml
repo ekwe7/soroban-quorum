@@ -1,0 +1,112 @@
+name: Server CI
+
+on:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  # Validates offline backend quality for soroban-quorum-server/ using Node 22 LTS
+  # and frozen pnpm lockfile: typecheck, ESLint, offline unit tests, and tsc build.
+  backend-checks:
+    name: Backend Typecheck, Lint, Unit Tests & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: soroban-quorum-server
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify server lockfile exists
+        run: |
+          if [ ! -s pnpm-lock.yaml ]; then
+            echo "::error::Missing or empty soroban-quorum-server/pnpm-lock.yaml"
+            exit 1
+          fi
+          grep -q "^lockfileVersion:" pnpm-lock.yaml
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: soroban-quorum-server/pnpm-lock.yaml
+
+      - name: Install backend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: ESLint check
+        run: pnpm lint
+
+      - name: Offline unit tests
+        run: pnpm test:unit
+
+      - name: Production build
+        run: pnpm build
+
+  # Provisions an isolated PostgreSQL 16 service container (soroban_quorum_test on
+  # localhost:5432), applies SQL migrations, and runs API + Postgres integration tests
+  # with mocked Soroban RPC (live Testnet tests remain excluded from default CI).
+  postgres-integration:
+    name: Backend PostgreSQL Migrations & Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: soroban_quorum_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d soroban_quorum_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    defaults:
+      run:
+        working-directory: soroban-quorum-server
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/soroban_quorum_test
+      STELLAR_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015"
+      SOROBAN_RPC_URL: https://soroban-testnet.stellar.org
+      WEBAUTHN_RP_ID: localhost
+      WEBAUTHN_ALLOWED_ORIGINS: http://localhost:5173,http://localhost:3001
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: soroban-quorum-server/pnpm-lock.yaml
+
+      - name: Install backend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Apply Drizzle PostgreSQL migrations
+        run: pnpm db:migrate
+
+      - name: Run PostgreSQL integration test suite
+        run: pnpm test:integration
