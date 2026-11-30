@@ -1,0 +1,31 @@
+{
+  "name": "@soroban-quorum/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@soroban-quorum/config": "workspace:*",
+    "@soroban-quorum/database": "workspace:*",
+    "@soroban-quorum/shared": "workspace:*",
+    "@soroban-quorum/stellar": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "pino": "^10.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^25.5.2"
+  }
+}

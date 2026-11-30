@@ -1,0 +1,1340 @@
+import crypto from "node:crypto";
+import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
+import { eq, asc, desc } from "drizzle-orm";
+import type { QuorumConfig } from "@soroban-quorum/config";
+import {
+  appendAuditEvent,
+  auditEvents,
+  authorizationEntries,
+  collectedSignatures,
+  signingParticipants,
+  signingRequests,
+  signingSessions,
+  smartAccounts,
+  transactionAttempts,
+  verifyAuditChain,
+  type QuorumDb,
+} from "@soroban-quorum/database";
+import {
+  AuthorizationIntegrityError,
+  BlockchainSubmissionError,
+  ConflictError,
+  ExpiredAuthorizationError,
+  NotFoundError,
+  ValidationError,
+  type AuthDigestScheme,
+  type FrozenAuthorizationContext,
+  type SigningRequestDetailDto,
+  type SigningRequestSummaryDto,
+  type SmartAccountDto,
+} from "@soroban-quorum/shared";
+import {
+  assertFrozenContextIntegrity,
+  buildWebAuthnSignatureBytes,
+  computeEntryAuthDigest,
+  computeFrozenContextHash,
+  extractFromSimulatedTransaction,
+  fromBase64Url,
+  getAuthEntryAddress,
+  inspectWalletMutations,
+  normalizeUnsignedAuthEntry,
+  OpenZeppelinRelayerClient,
+  parseAuthEntryXdr,
+  parseHostFunctionXdr,
+  signerFingerprint,
+  StellarRpcClient,
+  summarizeHostFunction,
+  verifyDelegatedAuthEntry,
+  verifyEd25519ExternalSignature,
+  verifyWebAuthnSignature,
+  withUpdatedAddressCredentials,
+  writeAuthPayload,
+  type ContractSigner,
+} from "@soroban-quorum/stellar";
+
+export interface CoSigningServiceDeps {
+  config: QuorumConfig;
+  db: QuorumDb;
+  rpcClient: StellarRpcClient;
+  relayerClient?: OpenZeppelinRelayerClient;
+}
+
+export class CoSigningService {
+  private readonly config: QuorumConfig;
+  private readonly db: QuorumDb;
+  private readonly rpcClient: StellarRpcClient;
+  private readonly relayerClient?: OpenZeppelinRelayerClient;
+
+  constructor(deps: CoSigningServiceDeps) {
+    this.config = deps.config;
+    this.db = deps.db;
+    this.rpcClient = deps.rpcClient;
+    this.relayerClient = deps.relayerClient;
+  }
+
+  async registerSmartAccount(input: {
+    contractId: string;
+    label: string;
+    networkPassphrase?: string;
+    authDigestSchemeOverride?: AuthDigestScheme;
+  }): Promise<SmartAccountDto> {
+    const passphrase = input.networkPassphrase ?? this.config.stellarNetworkPassphrase;
+    if (passphrase !== this.config.stellarNetworkPassphrase) {
+      throw new ValidationError(
+        `Configured server network passphrase is "${this.config.stellarNetworkPassphrase}", got "${passphrase}"`,
+      );
+    }
+
+    await this.rpcClient.verifyNetworkPassphrase();
+    const { wasmHashHex, inferredScheme } = await this.rpcClient.getContractWasmHash(
+      input.contractId,
+    );
+
+    const authDigestScheme = input.authDigestSchemeOverride ?? inferredScheme;
+    if (!authDigestScheme) {
+      throw new ValidationError(
+        `Contract ${input.contractId} WASM hash ${wasmHashHex ?? "unknown"} is not in KNOWN_AUTH_DIGEST_SCHEMES; supply explicit authDigestSchemeOverride`,
+      );
+    }
+
+    const now = new Date();
+    const id = crypto.randomUUID();
+
+    return this.db.transaction(async (tx) => {
+      const existing = await tx
+        .select()
+        .from(smartAccounts)
+        .where(eq(smartAccounts.contractId, input.contractId))
+        .limit(1);
+
+      if (existing.some((r) => r.networkPassphrase === passphrase)) {
+        throw new ConflictError(
+          `Smart account ${input.contractId} is already registered on this network`,
+        );
+      }
+
+      const [inserted] = await tx
+        .insert(smartAccounts)
+        .values({
+          id,
+          networkPassphrase: passphrase,
+          contractId: input.contractId,
+          label: input.label,
+          currentWasmHash: wasmHashHex,
+          authDigestScheme,
+          schemeOverride: Boolean(input.authDigestSchemeOverride),
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      await appendAuditEvent(tx, {
+        entityType: "SMART_ACCOUNT",
+        entityId: inserted.id,
+        eventType: "SMART_ACCOUNT_REGISTERED",
+        actor: "operator",
+        payload: {
+          contractId: inserted.contractId,
+          networkPassphrase: inserted.networkPassphrase,
+          currentWasmHash: inserted.currentWasmHash,
+          authDigestScheme: inserted.authDigestScheme,
+        },
+      });
+
+      return mapSmartAccount(inserted);
+    });
+  }
+
+  async listSmartAccounts(): Promise<SmartAccountDto[]> {
+    const rows = await this.db
+      .select()
+      .from(smartAccounts)
+      .orderBy(desc(smartAccounts.createdAt));
+    return rows.map(mapSmartAccount);
+  }
+
+  async getSmartAccount(id: string): Promise<SmartAccountDto> {
+    const [row] = await this.db.select().from(smartAccounts).where(eq(smartAccounts.id, id));
+    if (!row) {
+      throw new NotFoundError(`SmartAccount ${id} not found`);
+    }
+    return mapSmartAccount(row);
+  }
+
+  async createSigningRequest(input: {
+    smartAccountId: string;
+    title: string;
+    description?: string;
+    requiredThreshold: number;
+    contextRuleIds: number[];
+    signatureExpirationLedger?: number;
+    simulatedTransactionXdr?: string;
+    hostFunctionXdr?: string;
+    authEntryXdrs?: string[];
+    participants: Array<
+      | {
+          signerType: "ED25519_EXTERNAL";
+          verifierAddress: string;
+          publicKeyHex: string;
+          label?: string;
+        }
+      | {
+          signerType: "WEBAUTHN_EXTERNAL";
+          verifierAddress: string;
+          publicKeyHex: string;
+          label?: string;
+        }
+      | {
+          signerType: "DELEGATED_G";
+          accountAddress: string;
+          label?: string;
+        }
+    >;
+    allowWalletMutation: boolean;
+    allowShortExpirationForTest: boolean;
+  }): Promise<SigningRequestDetailDto> {
+    const [account] = await this.db
+      .select()
+      .from(smartAccounts)
+      .where(eq(smartAccounts.id, input.smartAccountId));
+    if (!account) {
+      throw new NotFoundError(`SmartAccount ${input.smartAccountId} not found`);
+    }
+
+    if (input.participants.length < input.requiredThreshold) {
+      throw new ValidationError(
+        `requiredThreshold (${input.requiredThreshold}) exceeds participant count (${input.participants.length})`,
+      );
+    }
+
+    let hostFunctionXdr: string;
+    let hostFunction: xdr.HostFunction;
+    let rawAuthEntries: xdr.SorobanAuthorizationEntry[];
+
+    if (input.simulatedTransactionXdr) {
+      const extracted = extractFromSimulatedTransaction(
+        input.simulatedTransactionXdr,
+        account.networkPassphrase,
+      );
+      hostFunctionXdr = extracted.hostFunctionXdr;
+      hostFunction = extracted.hostFunction;
+      rawAuthEntries = extracted.authEntries;
+    } else {
+      hostFunctionXdr = input.hostFunctionXdr!;
+      hostFunction = parseHostFunctionXdr(hostFunctionXdr);
+      rawAuthEntries = (input.authEntryXdrs ?? []).map(parseAuthEntryXdr);
+    }
+
+    const accountEntries = rawAuthEntries
+      .map((entry, idx) => ({ entry, originalIndex: idx, addr: getAuthEntryAddress(entry) }))
+      .filter((item) => item.addr === account.contractId);
+
+    if (accountEntries.length === 0) {
+      throw new ValidationError(
+        `No SorobanAuthorizationEntry targets registered smart account ${account.contractId}`,
+      );
+    }
+
+    // Re-check live WASM scheme to guarantee frozen scheme matches current deployed code
+    const liveWasm = await this.rpcClient.getContractWasmHash(account.contractId);
+    if (
+      liveWasm.wasmHashHex &&
+      account.currentWasmHash &&
+      liveWasm.wasmHashHex !== account.currentWasmHash
+    ) {
+      throw new AuthorizationIntegrityError(
+        `SmartAccount ${account.contractId} WASM hash changed on-chain from ${account.currentWasmHash} to ${liveWasm.wasmHashHex}; re-verify scheme before creating requests`,
+      );
+    }
+
+    const latestLedger = await this.rpcClient.getLatestLedgerSequence();
+    const normalizedEntries = accountEntries.map((item, idx) => {
+      const norm = normalizeUnsignedAuthEntry(item.entry, input.signatureExpirationLedger);
+      if (!input.allowShortExpirationForTest) {
+        const minValid = latestLedger + this.config.authExpirationMinBufferLedgers;
+        if (norm.expirationLedger < minValid) {
+          throw new ValidationError(
+            `signatureExpirationLedger (${norm.expirationLedger}) is below minimum safety buffer (${minValid} = latestLedger ${latestLedger} + ${this.config.authExpirationMinBufferLedgers})`,
+          );
+        }
+      } else if (norm.expirationLedger <= latestLedger) {
+        throw new ValidationError(
+          `signatureExpirationLedger (${norm.expirationLedger}) must be greater than current ledger (${latestLedger})`,
+        );
+      }
+
+      const digests = computeEntryAuthDigest(
+        account.networkPassphrase,
+        norm.unsignedEntry,
+        norm.expirationLedger,
+        input.contextRuleIds,
+        account.authDigestScheme,
+      );
+
+      return {
+        entryIndex: idx,
+        entryRole: (idx === 0 ? "ROOT" : "SUB_INVOCATION") as "ROOT" | "SUB_INVOCATION",
+        contractId: norm.contractId,
+        nonce: norm.nonce,
+        signatureExpirationLedger: norm.expirationLedger,
+        contextRuleIds: [...input.contextRuleIds],
+        signaturePayloadHex: digests.signaturePayload.toString("hex"),
+        authDigestHex: digests.authDigest.toString("hex"),
+        rootInvocationXdr: norm.rootInvocationXdr,
+        unsignedEntryXdr: norm.unsignedEntryXdr,
+      };
+    });
+
+    const walletMutations = inspectWalletMutations(
+      accountEntries.map((e) => e.entry),
+      account.contractId,
+    );
+    if (walletMutations.length > 0 && !input.allowWalletMutation) {
+      throw new ValidationError(
+        `Transaction invokes guarded smart-account mutation function(s): ${walletMutations.join(", ")}. Re-submit with allowWalletMutation=true to acknowledge authority changes.`,
+        { walletMutations },
+      );
+    }
+
+    const frozenContext: FrozenAuthorizationContext = {
+      networkPassphrase: account.networkPassphrase,
+      smartAccountContractId: account.contractId,
+      authDigestScheme: account.authDigestScheme,
+      entries: normalizedEntries.map((e) => ({
+        entryIndex: e.entryIndex,
+        contractId: e.contractId,
+        nonce: e.nonce,
+        signatureExpirationLedger: e.signatureExpirationLedger,
+        contextRuleIds: e.contextRuleIds,
+        rootInvocationXdr: e.rootInvocationXdr,
+        authDigestScheme: account.authDigestScheme,
+        networkPassphrase: account.networkPassphrase,
+      })),
+    };
+    const frozenContextHash = computeFrozenContextHash(frozenContext);
+    const minExpirationLedger = Math.min(
+      ...normalizedEntries.map((e) => e.signatureExpirationLedger),
+    );
+    const invocationSummary = summarizeHostFunction(hostFunction);
+
+    const requestId = crypto.randomUUID();
+    const initialSessionId = crypto.randomUUID();
+    const now = new Date();
+
+    await this.db.transaction(async (tx) => {
+      await tx.insert(signingRequests).values({
+        id: requestId,
+        smartAccountId: account.id,
+        title: input.title,
+        description: input.description ?? null,
+        status: "OPEN",
+        requiredThreshold: input.requiredThreshold,
+        minExpirationLedger,
+        hostFunctionXdr,
+        invocationSummary,
+        isWalletMutation: walletMutations.length > 0,
+        walletMutationFunctions: walletMutations,
+        frozenContextJson: frozenContext,
+        frozenContextHash,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      for (const entry of normalizedEntries) {
+        await tx.insert(authorizationEntries).values({
+          id: crypto.randomUUID(),
+          signingRequestId: requestId,
+          entryIndex: entry.entryIndex,
+          entryRole: entry.entryRole,
+          contractId: entry.contractId,
+          nonce: entry.nonce,
+          signatureExpirationLedger: entry.signatureExpirationLedger,
+          contextRuleIds: entry.contextRuleIds,
+          signaturePayloadHex: entry.signaturePayloadHex,
+          authDigestHex: entry.authDigestHex,
+          rootInvocationXdr: entry.rootInvocationXdr,
+          unsignedEntryXdr: entry.unsignedEntryXdr,
+          createdAt: now,
+        });
+      }
+
+      const seenFp = new Set<string>();
+      for (const p of input.participants) {
+        const fp = signerFingerprint(p);
+        if (seenFp.has(fp)) {
+          throw new ValidationError(`Duplicate participant signer: ${fp}`);
+        }
+        seenFp.add(fp);
+        await tx.insert(signingParticipants).values({
+          id: crypto.randomUUID(),
+          signingRequestId: requestId,
+          signerType: p.signerType,
+          signerFingerprint: fp,
+          verifierAddress: p.signerType === "DELEGATED_G" ? null : p.verifierAddress,
+          publicKeyHex:
+            p.signerType === "DELEGATED_G"
+              ? null
+              : p.signerType === "WEBAUTHN_EXTERNAL"
+                ? p.publicKeyHex.toLowerCase().slice(0, 130)
+                : p.publicKeyHex.toLowerCase(),
+          accountAddress: p.signerType === "DELEGATED_G" ? p.accountAddress : null,
+          label: p.label ?? null,
+          createdAt: now,
+        });
+      }
+
+      await tx.insert(signingSessions).values({
+        id: initialSessionId,
+        signingRequestId: requestId,
+        status: "ACTIVE",
+        createdBy: "initiator",
+        lastAssembledAuthXdrs: null,
+        createdAt: now,
+        updatedAt: now,
+        closedAt: null,
+      });
+
+      await appendAuditEvent(tx, {
+        entityType: "SIGNING_REQUEST",
+        entityId: requestId,
+        eventType: "SIGNING_REQUEST_CREATED",
+        actor: "initiator",
+        payload: {
+          smartAccountId: account.id,
+          smartAccountContractId: account.contractId,
+          frozenContextHash,
+          requiredThreshold: input.requiredThreshold,
+          minExpirationLedger,
+          entryCount: normalizedEntries.length,
+          walletMutations,
+        },
+      });
+    });
+
+    return this.getSigningRequest(requestId);
+  }
+
+  async listSigningRequests(): Promise<SigningRequestSummaryDto[]> {
+    const rows = await this.db
+      .select({
+        req: signingRequests,
+        contractId: smartAccounts.contractId,
+      })
+      .from(signingRequests)
+      .innerJoin(smartAccounts, eq(signingRequests.smartAccountId, smartAccounts.id))
+      .orderBy(desc(signingRequests.createdAt));
+
+    const sigs = await this.db.select().from(collectedSignatures);
+    const countsByRequest = new Map<string, Set<string>>();
+    for (const s of sigs) {
+      if (!countsByRequest.has(s.signingRequestId)) {
+        countsByRequest.set(s.signingRequestId, new Set());
+      }
+      countsByRequest.get(s.signingRequestId)!.add(s.signerFingerprint);
+    }
+
+    return rows.map(({ req, contractId }) => ({
+      id: req.id,
+      smartAccountId: req.smartAccountId,
+      smartAccountContractId: contractId,
+      title: req.title,
+      status: req.status,
+      requiredThreshold: req.requiredThreshold,
+      verifiedSignatureCount: countsByRequest.get(req.id)?.size ?? 0,
+      minExpirationLedger: req.minExpirationLedger,
+      isWalletMutation: req.isWalletMutation,
+      frozenContextHash: req.frozenContextHash,
+      createdAt: req.createdAt.toISOString(),
+      updatedAt: req.updatedAt.toISOString(),
+    }));
+  }
+
+  async getSigningRequest(id: string): Promise<SigningRequestDetailDto> {
+    const [reqRow] = await this.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, id));
+    if (!reqRow) {
+      throw new NotFoundError(`SigningRequest ${id} not found`);
+    }
+
+    const [account] = await this.db
+      .select()
+      .from(smartAccounts)
+      .where(eq(smartAccounts.id, reqRow.smartAccountId));
+
+    const entries = await this.db
+      .select()
+      .from(authorizationEntries)
+      .where(eq(authorizationEntries.signingRequestId, id))
+      .orderBy(asc(authorizationEntries.entryIndex));
+
+    const participants = await this.db
+      .select()
+      .from(signingParticipants)
+      .where(eq(signingParticipants.signingRequestId, id));
+
+    const sigs = await this.db
+      .select()
+      .from(collectedSignatures)
+      .where(eq(collectedSignatures.signingRequestId, id))
+      .orderBy(asc(collectedSignatures.verifiedAt));
+
+    const sessions = await this.db
+      .select()
+      .from(signingSessions)
+      .where(eq(signingSessions.signingRequestId, id))
+      .orderBy(desc(signingSessions.createdAt));
+
+    const attempts = await this.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, id))
+      .orderBy(desc(transactionAttempts.createdAt));
+
+    const uniqueSigners = new Set(sigs.map((s) => s.signerFingerprint));
+
+    return {
+      id: reqRow.id,
+      smartAccountId: reqRow.smartAccountId,
+      smartAccountContractId: account.contractId,
+      title: reqRow.title,
+      description: reqRow.description,
+      status: reqRow.status,
+      requiredThreshold: reqRow.requiredThreshold,
+      verifiedSignatureCount: uniqueSigners.size,
+      minExpirationLedger: reqRow.minExpirationLedger,
+      isWalletMutation: reqRow.isWalletMutation,
+      walletMutationFunctions: reqRow.walletMutationFunctions,
+      hostFunctionXdr: reqRow.hostFunctionXdr,
+      invocationSummary: reqRow.invocationSummary,
+      frozenContextJson: reqRow.frozenContextJson,
+      frozenContextHash: reqRow.frozenContextHash,
+      createdAt: reqRow.createdAt.toISOString(),
+      updatedAt: reqRow.updatedAt.toISOString(),
+      entries: entries.map((e) => ({
+        id: e.id,
+        entryIndex: e.entryIndex,
+        entryRole: e.entryRole,
+        nonce: e.nonce,
+        signatureExpirationLedger: e.signatureExpirationLedger,
+        contextRuleIds: e.contextRuleIds,
+        signaturePayloadHex: e.signaturePayloadHex,
+        authDigestHex: e.authDigestHex,
+        rootInvocationXdr: e.rootInvocationXdr,
+        unsignedEntryXdr: e.unsignedEntryXdr,
+      })),
+      participants: participants.map((p) => ({
+        id: p.id,
+        signerType: p.signerType,
+        signerFingerprint: p.signerFingerprint,
+        verifierAddress: p.verifierAddress,
+        publicKeyHex: p.publicKeyHex,
+        accountAddress: p.accountAddress,
+        label: p.label,
+      })),
+      collectedSignatures: sigs.map((s) => ({
+        id: s.id,
+        authorizationEntryId: s.authorizationEntryId,
+        sessionId: s.sessionId,
+        signerType: s.signerType,
+        signerFingerprint: s.signerFingerprint,
+        verifierAddress: s.verifierAddress,
+        publicKeyHex: s.publicKeyHex,
+        accountAddress: s.accountAddress,
+        signatureHex: s.signatureHex,
+        delegatedEntryXdr: s.delegatedEntryXdr,
+        verifiedOffchain: s.verifiedOffchain,
+        verifiedAt: s.verifiedAt.toISOString(),
+      })),
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        signingRequestId: s.signingRequestId,
+        status: s.status,
+        createdBy: s.createdBy,
+        lastAssembledAuthXdrs: s.lastAssembledAuthXdrs,
+        createdAt: s.createdAt.toISOString(),
+        updatedAt: s.updatedAt.toISOString(),
+        closedAt: s.closedAt ? s.closedAt.toISOString() : null,
+      })),
+      attempts: attempts.map((a) => ({
+        id: a.id,
+        signingRequestId: a.signingRequestId,
+        sessionId: a.sessionId,
+        submissionChannel: a.submissionChannel,
+        status: a.status,
+        feePayerAddress: a.feePayerAddress,
+        assembledTxXdr: a.assembledTxXdr,
+        txHash: a.txHash,
+        ledgerNumber: a.ledgerNumber,
+        errorMessage: a.errorMessage,
+        createdAt: a.createdAt.toISOString(),
+        updatedAt: a.updatedAt.toISOString(),
+      })),
+    };
+  }
+
+  async createOrGetSigningSession(
+    signingRequestId: string,
+    createdBy?: string,
+  ): Promise<{ sessionId: string; request: SigningRequestDetailDto }> {
+    const req = await this.getSigningRequest(signingRequestId);
+    if (req.status !== "OPEN" && req.status !== "READY") {
+      throw new ConflictError(`Cannot open signing session when request status is ${req.status}`);
+    }
+    const sessionId = crypto.randomUUID();
+    const now = new Date();
+    await this.db.transaction(async (tx) => {
+      await tx.insert(signingSessions).values({
+        id: sessionId,
+        signingRequestId,
+        status: "ACTIVE",
+        createdBy: createdBy ?? "participant",
+        lastAssembledAuthXdrs: null,
+        createdAt: now,
+        updatedAt: now,
+        closedAt: null,
+      });
+      await appendAuditEvent(tx, {
+        entityType: "SIGNING_SESSION",
+        entityId: signingRequestId,
+        eventType: "SIGNING_SESSION_OPENED",
+        actor: createdBy ?? "participant",
+        payload: { sessionId },
+      });
+    });
+
+    return { sessionId, request: await this.getSigningRequest(signingRequestId) };
+  }
+
+  async submitSignature(
+    signingRequestId: string,
+    input:
+      | {
+          signerType: "ED25519_EXTERNAL";
+          authorizationEntryId?: string;
+          sessionId?: string;
+          expectedFrozenContextHash: string;
+          verifierAddress: string;
+          publicKeyHex: string;
+          signatureHex: string;
+        }
+      | {
+          signerType: "WEBAUTHN_EXTERNAL";
+          authorizationEntryId?: string;
+          sessionId?: string;
+          expectedFrozenContextHash: string;
+          verifierAddress: string;
+          publicKeyHex: string;
+          authenticatorDataBase64Url: string;
+          clientDataJsonBase64Url: string;
+          signatureBase64Url: string;
+        }
+      | {
+          signerType: "DELEGATED_G";
+          authorizationEntryId?: string;
+          sessionId?: string;
+          expectedFrozenContextHash: string;
+          accountAddress: string;
+          signedAuthEntryXdr: string;
+        },
+  ): Promise<SigningRequestDetailDto> {
+    const latestLedger = await this.rpcClient.getLatestLedgerSequence();
+
+    await this.db.transaction(async (tx) => {
+      const [reqRow] = await tx
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId))
+        .for("update");
+
+      if (!reqRow) {
+        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+      }
+
+      if (reqRow.status !== "OPEN" && reqRow.status !== "READY") {
+        throw new ConflictError(`Cannot submit signature when request status is ${reqRow.status}`);
+      }
+
+      if (input.expectedFrozenContextHash.toLowerCase() !== reqRow.frozenContextHash) {
+        throw new AuthorizationIntegrityError(
+          "Submitted expectedFrozenContextHash does not match server frozen authorization context",
+          {
+            expected: reqRow.frozenContextHash,
+            provided: input.expectedFrozenContextHash,
+          },
+        );
+      }
+
+      const [account] = await tx
+        .select()
+        .from(smartAccounts)
+        .where(eq(smartAccounts.id, reqRow.smartAccountId));
+
+      assertFrozenContextIntegrity(
+        reqRow.frozenContextJson,
+        reqRow.frozenContextHash,
+        account.authDigestScheme,
+        account.networkPassphrase,
+      );
+
+      const entries = await tx
+        .select()
+        .from(authorizationEntries)
+        .where(eq(authorizationEntries.signingRequestId, signingRequestId))
+        .orderBy(asc(authorizationEntries.entryIndex));
+
+      const targetEntry = input.authorizationEntryId
+        ? entries.find((e) => e.id === input.authorizationEntryId)
+        : entries[0];
+      if (!targetEntry) {
+        throw new NotFoundError("Target authorization entry not found for signing request");
+      }
+
+      if (latestLedger >= targetEntry.signatureExpirationLedger) {
+        await tx
+          .update(signingRequests)
+          .set({ status: "EXPIRED", updatedAt: new Date() })
+          .where(eq(signingRequests.id, signingRequestId));
+        throw new ExpiredAuthorizationError(
+          `Authorization entry expired at ledger ${targetEntry.signatureExpirationLedger} (latestLedger=${latestLedger})`,
+        );
+      }
+
+      const fp = signerFingerprint(input);
+      const participants = await tx
+        .select()
+        .from(signingParticipants)
+        .where(eq(signingParticipants.signingRequestId, signingRequestId));
+
+      const participant = participants.find((p) => p.signerFingerprint === fp);
+      if (!participant) {
+        throw new AuthorizationIntegrityError(
+          `Signer ${fp} is not an authorized participant of signing request ${signingRequestId}`,
+        );
+      }
+
+      const existingSigs = await tx
+        .select()
+        .from(collectedSignatures)
+        .where(eq(collectedSignatures.authorizationEntryId, targetEntry.id));
+
+      if (existingSigs.some((s) => s.signerFingerprint === fp)) {
+        throw new ConflictError(`Signer ${fp} already signed authorization entry ${targetEntry.id}`);
+      }
+
+      const parsedEntry = parseAuthEntryXdr(targetEntry.unsignedEntryXdr);
+      const computedDigest = computeEntryAuthDigest(
+        account.networkPassphrase,
+        parsedEntry,
+        targetEntry.signatureExpirationLedger,
+        targetEntry.contextRuleIds,
+        account.authDigestScheme,
+      );
+
+      if (computedDigest.authDigest.toString("hex") !== targetEntry.authDigestHex) {
+        throw new AuthorizationIntegrityError(
+          "Stored authorization entry authDigestHex failed integrity recomputation",
+        );
+      }
+
+      const now = new Date();
+      if (input.signerType === "ED25519_EXTERNAL") {
+        verifyEd25519ExternalSignature({
+          publicKeyHex: input.publicKeyHex,
+          authDigest: computedDigest.authDigest,
+          signatureHex: input.signatureHex,
+        });
+
+        await tx.insert(collectedSignatures).values({
+          id: crypto.randomUUID(),
+          authorizationEntryId: targetEntry.id,
+          signingRequestId,
+          sessionId: input.sessionId ?? null,
+          signerType: "ED25519_EXTERNAL",
+          signerFingerprint: fp,
+          verifierAddress: input.verifierAddress,
+          publicKeyHex: input.publicKeyHex.toLowerCase(),
+          accountAddress: null,
+          signatureHex: input.signatureHex.toLowerCase(),
+          webauthnAuthDataB64u: null,
+          webauthnClientDataB64u: null,
+          delegatedEntryXdr: null,
+          verifiedOffchain: true,
+          verifiedAt: now,
+          createdAt: now,
+        });
+      } else if (input.signerType === "WEBAUTHN_EXTERNAL") {
+        const verifiedWebAuthn = verifyWebAuthnSignature({
+          publicKeyHex: input.publicKeyHex,
+          authDigest: computedDigest.authDigest,
+          authenticatorDataBase64Url: input.authenticatorDataBase64Url,
+          clientDataJsonBase64Url: input.clientDataJsonBase64Url,
+          signatureBase64Url: input.signatureBase64Url,
+          policy: {
+            expectedRpId: this.config.webauthnRpId,
+            allowedOrigins: this.config.webauthnAllowedOrigins,
+          },
+        });
+
+        await tx.insert(collectedSignatures).values({
+          id: crypto.randomUUID(),
+          authorizationEntryId: targetEntry.id,
+          signingRequestId,
+          sessionId: input.sessionId ?? null,
+          signerType: "WEBAUTHN_EXTERNAL",
+          signerFingerprint: fp,
+          verifierAddress: input.verifierAddress,
+          publicKeyHex: verifiedWebAuthn.canonicalPublicKeyHex,
+          accountAddress: null,
+          signatureHex: verifiedWebAuthn.rawLowSSignature.toString("hex"),
+          webauthnAuthDataB64u: input.authenticatorDataBase64Url,
+          webauthnClientDataB64u: input.clientDataJsonBase64Url,
+          delegatedEntryXdr: null,
+          verifiedOffchain: true,
+          verifiedAt: now,
+          createdAt: now,
+        });
+      } else {
+        verifyDelegatedAuthEntry({
+          signedAuthEntryXdr: input.signedAuthEntryXdr,
+          expectedAccountAddress: input.accountAddress,
+          smartAccountContractId: account.contractId,
+          expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
+          networkPassphrase: account.networkPassphrase,
+          currentLedger: latestLedger,
+        });
+
+        await tx.insert(collectedSignatures).values({
+          id: crypto.randomUUID(),
+          authorizationEntryId: targetEntry.id,
+          signingRequestId,
+          sessionId: input.sessionId ?? null,
+          signerType: "DELEGATED_G",
+          signerFingerprint: fp,
+          verifierAddress: null,
+          publicKeyHex: null,
+          accountAddress: input.accountAddress,
+          signatureHex: null,
+          webauthnAuthDataB64u: null,
+          webauthnClientDataB64u: null,
+          delegatedEntryXdr: input.signedAuthEntryXdr,
+          verifiedOffchain: true,
+          verifiedAt: now,
+          createdAt: now,
+        });
+      }
+
+      await appendAuditEvent(tx, {
+        entityType: "SIGNING_REQUEST",
+        entityId: signingRequestId,
+        eventType: "SIGNATURE_COLLECTED",
+        actor: fp,
+        payload: {
+          authorizationEntryId: targetEntry.id,
+          signerType: input.signerType,
+          sessionId: input.sessionId ?? null,
+        },
+      });
+
+      const allReqSigs = await tx
+        .select()
+        .from(collectedSignatures)
+        .where(eq(collectedSignatures.signingRequestId, signingRequestId));
+
+      const allEntriesReady = entries.every((entryRow) => {
+        const entrySigCount = new Set(
+          allReqSigs
+            .filter((s) => s.authorizationEntryId === entryRow.id)
+            .map((s) => s.signerFingerprint),
+        ).size;
+        return entrySigCount >= reqRow.requiredThreshold;
+      });
+
+      if (allEntriesReady && reqRow.status === "OPEN") {
+        await tx
+          .update(signingRequests)
+          .set({ status: "READY", updatedAt: now })
+          .where(eq(signingRequests.id, signingRequestId));
+
+        await appendAuditEvent(tx, {
+          entityType: "SIGNING_REQUEST",
+          entityId: signingRequestId,
+          eventType: "SIGNING_REQUEST_READY",
+          actor: "system",
+          payload: {
+            requiredThreshold: reqRow.requiredThreshold,
+            collectedCount: allReqSigs.length,
+          },
+        });
+      }
+    });
+
+    return this.getSigningRequest(signingRequestId);
+  }
+
+  /**
+   * Reload persisted partial signatures from PostgreSQL, re-verify EVERY signature
+   * from raw XDR without trusting cached booleans, and assemble canonical host-sorted
+   * `AuthPayload` + nested `Delegated` authorization entries.
+   */
+  async assembleAuthorization(
+    signingRequestId: string,
+    sessionId?: string,
+  ): Promise<{
+    hostFunctionXdr: string;
+    assembledAuthEntryXdrs: string[];
+    frozenContextHash: string;
+  }> {
+    const latestLedger = await this.rpcClient.getLatestLedgerSequence();
+
+    return this.db.transaction(async (tx) => {
+      const [reqRow] = await tx
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId))
+        .for("update");
+
+      if (!reqRow) {
+        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+      }
+
+      if (reqRow.status === "EXPIRED" || latestLedger >= reqRow.minExpirationLedger) {
+        if (reqRow.status !== "EXPIRED" && reqRow.status !== "EXECUTED") {
+          await tx
+            .update(signingRequests)
+            .set({ status: "EXPIRED", updatedAt: new Date() })
+            .where(eq(signingRequests.id, signingRequestId));
+        }
+        throw new ExpiredAuthorizationError(
+          `SigningRequest expired (minExpirationLedger=${reqRow.minExpirationLedger}, latestLedger=${latestLedger})`,
+        );
+      }
+
+      if (reqRow.status !== "READY" && reqRow.status !== "OPEN") {
+        throw new ConflictError(`Cannot assemble request in status ${reqRow.status}`);
+      }
+
+      const [account] = await tx
+        .select()
+        .from(smartAccounts)
+        .where(eq(smartAccounts.id, reqRow.smartAccountId));
+
+      assertFrozenContextIntegrity(
+        reqRow.frozenContextJson,
+        reqRow.frozenContextHash,
+        account.authDigestScheme,
+        account.networkPassphrase,
+      );
+
+      const entries = await tx
+        .select()
+        .from(authorizationEntries)
+        .where(eq(authorizationEntries.signingRequestId, signingRequestId))
+        .orderBy(asc(authorizationEntries.entryIndex));
+
+      const sigs = await tx
+        .select()
+        .from(collectedSignatures)
+        .where(eq(collectedSignatures.signingRequestId, signingRequestId));
+
+      const assembledEntries: xdr.SorobanAuthorizationEntry[] = [];
+      const nestedDelegatedEntries: xdr.SorobanAuthorizationEntry[] = [];
+
+      for (const entryRow of entries) {
+        const entrySigs = sigs.filter((s) => s.authorizationEntryId === entryRow.id);
+        if (entrySigs.length < reqRow.requiredThreshold) {
+          throw new ConflictError(
+            `Threshold not met for entry ${entryRow.entryIndex}: ${entrySigs.length}/${reqRow.requiredThreshold}`,
+          );
+        }
+
+        const unsigned = parseAuthEntryXdr(entryRow.unsignedEntryXdr);
+        const computedDigest = computeEntryAuthDigest(
+          account.networkPassphrase,
+          unsigned,
+          entryRow.signatureExpirationLedger,
+          entryRow.contextRuleIds,
+          account.authDigestScheme,
+        );
+
+        const signerMapEntries: Array<{ signer: ContractSigner; signatureBytes: Buffer }> = [];
+
+        for (const sig of entrySigs) {
+          if (sig.signerType === "ED25519_EXTERNAL") {
+            if (!sig.verifierAddress || !sig.publicKeyHex || !sig.signatureHex) {
+              throw new AuthorizationIntegrityError("Incomplete persisted Ed25519 signature");
+            }
+            verifyEd25519ExternalSignature({
+              publicKeyHex: sig.publicKeyHex,
+              authDigest: computedDigest.authDigest,
+              signatureHex: sig.signatureHex,
+            });
+            signerMapEntries.push({
+              signer: {
+                tag: "External",
+                values: [sig.verifierAddress, Buffer.from(sig.publicKeyHex, "hex")],
+              },
+              signatureBytes: Buffer.from(sig.signatureHex, "hex"),
+            });
+          } else if (sig.signerType === "WEBAUTHN_EXTERNAL") {
+            if (
+              !sig.verifierAddress ||
+              !sig.publicKeyHex ||
+              !sig.signatureHex ||
+              !sig.webauthnAuthDataB64u ||
+              !sig.webauthnClientDataB64u
+            ) {
+              throw new AuthorizationIntegrityError("Incomplete persisted WebAuthn signature");
+            }
+            const verified = verifyWebAuthnSignature({
+              publicKeyHex: sig.publicKeyHex,
+              authDigest: computedDigest.authDigest,
+              authenticatorDataBase64Url: sig.webauthnAuthDataB64u,
+              clientDataJsonBase64Url: sig.webauthnClientDataB64u,
+              signatureBase64Url: Buffer.from(sig.signatureHex, "hex").toString("base64url"),
+              policy: {
+                expectedRpId: this.config.webauthnRpId,
+                allowedOrigins: this.config.webauthnAllowedOrigins,
+              },
+            });
+            signerMapEntries.push({
+              signer: {
+                tag: "External",
+                values: [sig.verifierAddress, Buffer.from(verified.canonicalPublicKeyHex, "hex")],
+              },
+              signatureBytes: buildWebAuthnSignatureBytes({
+                authenticatorData: fromBase64Url(sig.webauthnAuthDataB64u, "authenticatorData"),
+                clientData: fromBase64Url(sig.webauthnClientDataB64u, "clientDataJSON"),
+                signature: Buffer.from(sig.signatureHex, "hex"),
+              }),
+            });
+          } else {
+            if (!sig.accountAddress || !sig.delegatedEntryXdr) {
+              throw new AuthorizationIntegrityError("Incomplete persisted Delegated signature");
+            }
+            const delegated = verifyDelegatedAuthEntry({
+              signedAuthEntryXdr: sig.delegatedEntryXdr,
+              expectedAccountAddress: sig.accountAddress,
+              smartAccountContractId: account.contractId,
+              expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
+              networkPassphrase: account.networkPassphrase,
+              currentLedger: latestLedger,
+            });
+            signerMapEntries.push({
+              signer: { tag: "Delegated", values: [sig.accountAddress] },
+              signatureBytes: Buffer.alloc(0),
+            });
+            nestedDelegatedEntries.push(delegated.entry);
+          }
+        }
+
+        const authPayloadScVal = writeAuthPayload({
+          contextRuleIds: entryRow.contextRuleIds,
+          signers: signerMapEntries,
+        });
+
+        const signedRootEntry = withUpdatedAddressCredentials(unsigned, {
+          signatureExpirationLedger: entryRow.signatureExpirationLedger,
+          signature: authPayloadScVal,
+        });
+        assembledEntries.push(signedRootEntry);
+      }
+
+      const allAuthXdrs = [...assembledEntries, ...nestedDelegatedEntries].map((e) =>
+        Buffer.from(e.toXdr()).toString("base64"),
+      );
+
+      if (sessionId) {
+        await tx
+          .update(signingSessions)
+          .set({ lastAssembledAuthXdrs: allAuthXdrs, updatedAt: new Date() })
+          .where(eq(signingSessions.id, sessionId));
+      }
+
+      await appendAuditEvent(tx, {
+        entityType: "SIGNING_REQUEST",
+        entityId: signingRequestId,
+        eventType: "AUTHORIZATION_ASSEMBLED",
+        actor: "system",
+        payload: {
+          sessionId: sessionId ?? null,
+          assembledCount: allAuthXdrs.length,
+        },
+      });
+
+      return {
+        hostFunctionXdr: reqRow.hostFunctionXdr,
+        assembledAuthEntryXdrs: allAuthXdrs,
+        frozenContextHash: reqRow.frozenContextHash,
+      };
+    });
+  }
+
+  async resimulateTransaction(
+    signingRequestId: string,
+    input: {
+      sessionId?: string;
+      feePayerAddress: string;
+      feeStroops?: string;
+    },
+  ): Promise<{
+    attemptId: string;
+    assembledTransactionXdr: string;
+    minResourceFee: string;
+    latestLedger: number;
+    assembledAuthEntryXdrs: string[];
+  }> {
+    const assembled = await this.assembleAuthorization(signingRequestId, input.sessionId);
+
+    const resim = await this.rpcClient.resimulateAndAssemble({
+      feePayerAddress: input.feePayerAddress,
+      hostFunctionXdr: assembled.hostFunctionXdr,
+      signedAuthEntryXdrs: assembled.assembledAuthEntryXdrs,
+      feeStroops: input.feeStroops,
+    });
+
+    const attemptId = crypto.randomUUID();
+    const now = new Date();
+    await this.db.transaction(async (tx) => {
+      await tx.insert(transactionAttempts).values({
+        id: attemptId,
+        signingRequestId,
+        sessionId: input.sessionId ?? null,
+        submissionChannel: "RPC",
+        status: "RESIMULATED",
+        feePayerAddress: input.feePayerAddress,
+        assembledTxXdr: resim.assembledTransactionXdr,
+        txHash: null,
+        ledgerNumber: resim.latestLedger,
+        errorMessage: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      await appendAuditEvent(tx, {
+        entityType: "TRANSACTION_ATTEMPT",
+        entityId: signingRequestId,
+        eventType: "TRANSACTION_RESIMULATED",
+        actor: input.feePayerAddress,
+        payload: {
+          attemptId,
+          minResourceFee: resim.minResourceFee,
+          latestLedger: resim.latestLedger,
+          authEntryCount: resim.authEntryCount,
+        },
+      });
+    });
+
+    return {
+      attemptId,
+      assembledTransactionXdr: resim.assembledTransactionXdr,
+      minResourceFee: resim.minResourceFee,
+      latestLedger: resim.latestLedger,
+      assembledAuthEntryXdrs: assembled.assembledAuthEntryXdrs,
+    };
+  }
+
+  async submitTransaction(
+    signingRequestId: string,
+    input:
+      | { channel: "RPC"; sessionId?: string; signedTransactionXdr: string }
+      | { channel: "RELAYER"; sessionId?: string },
+  ): Promise<{
+    attemptId: string;
+    txHash: string;
+    status: "SUCCESS" | "FAILED" | "TIMEOUT" | "SUBMITTED";
+    ledgerNumber: number | null;
+    errorMessage?: string;
+  }> {
+    const assembled = await this.assembleAuthorization(signingRequestId, input.sessionId);
+    const attemptId = crypto.randomUUID();
+    const now = new Date();
+
+    if (input.channel === "RELAYER") {
+      if (!this.relayerClient) {
+        throw new ValidationError(
+          "RELAYER_URL is not configured; cannot submit via OpenZeppelin Relayer",
+        );
+      }
+
+      const relayerRes = await this.relayerClient.submitSponsored({
+        func: assembled.hostFunctionXdr,
+        auth: assembled.assembledAuthEntryXdrs,
+      });
+
+      await this.db.transaction(async (tx) => {
+        await tx.insert(transactionAttempts).values({
+          id: attemptId,
+          signingRequestId,
+          sessionId: input.sessionId ?? null,
+          submissionChannel: "RELAYER",
+          status: "SUBMITTED",
+          feePayerAddress: null,
+          assembledTxXdr: null,
+          txHash: relayerRes.txHash,
+          ledgerNumber: null,
+          errorMessage: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        await tx
+          .update(signingRequests)
+          .set({ status: "SUBMITTED", updatedAt: now })
+          .where(eq(signingRequests.id, signingRequestId));
+
+        await appendAuditEvent(tx, {
+          entityType: "TRANSACTION_ATTEMPT",
+          entityId: signingRequestId,
+          eventType: "TRANSACTION_SUBMITTED_RELAYER",
+          actor: "relayer",
+          payload: { attemptId, txHash: relayerRes.txHash },
+        });
+      });
+
+      return {
+        attemptId,
+        txHash: relayerRes.txHash,
+        status: "SUBMITTED",
+        ledgerNumber: null,
+      };
+    }
+
+    // RPC Submission: strictly verify signed envelope matches frozen host function & assembled auths
+    const parsed = TransactionBuilder.fromXdr(
+      input.signedTransactionXdr,
+      this.config.stellarNetworkPassphrase,
+    );
+    const inner = "innerTransaction" in parsed ? parsed.innerTransaction : parsed;
+    if (inner.operations.length !== 1 || inner.operations[0].type !== "invokeHostFunction") {
+      throw new ValidationError("Submitted transaction must have one invokeHostFunction operation");
+    }
+    const op = inner.operations[0];
+    const submittedFuncXdr = Buffer.from(op.func.toXdr()).toString("base64");
+    if (submittedFuncXdr !== assembled.hostFunctionXdr) {
+      throw new AuthorizationIntegrityError(
+        "Submitted transaction HostFunction XDR does not match frozen request",
+      );
+    }
+    const submittedAuths = (op.auth ?? []).map((a) => Buffer.from(a.toXdr()).toString("base64"));
+    if (
+      submittedAuths.length !== assembled.assembledAuthEntryXdrs.length ||
+      submittedAuths.some((a, i) => a !== assembled.assembledAuthEntryXdrs[i])
+    ) {
+      throw new AuthorizationIntegrityError(
+        "Submitted transaction auth entries do not match verified assembled entries",
+      );
+    }
+
+    const outcome = await this.rpcClient.sendSignedTransactionAndPoll(input.signedTransactionXdr);
+
+    await this.db.transaction(async (tx) => {
+      await tx.insert(transactionAttempts).values({
+        id: attemptId,
+        signingRequestId,
+        sessionId: input.sessionId ?? null,
+        submissionChannel: "RPC",
+        status: outcome.status,
+        feePayerAddress: inner.source,
+        assembledTxXdr: input.signedTransactionXdr,
+        txHash: outcome.txHash,
+        ledgerNumber: outcome.ledgerNumber,
+        errorMessage: outcome.errorMessage ?? null,
+        createdAt: now,
+        updatedAt: new Date(),
+      });
+
+      await tx
+        .update(signingRequests)
+        .set({
+          status:
+            outcome.status === "SUCCESS"
+              ? "EXECUTED"
+              : outcome.status === "FAILED"
+                ? "FAILED"
+                : "SUBMITTED",
+          updatedAt: new Date(),
+        })
+        .where(eq(signingRequests.id, signingRequestId));
+
+      if (outcome.status === "SUCCESS" && input.sessionId) {
+        await tx
+          .update(signingSessions)
+          .set({ status: "COMPLETED", closedAt: new Date(), updatedAt: new Date() })
+          .where(eq(signingSessions.id, input.sessionId));
+      }
+
+      await appendAuditEvent(tx, {
+        entityType: "TRANSACTION_ATTEMPT",
+        entityId: signingRequestId,
+        eventType: `TRANSACTION_${outcome.status}`,
+        actor: inner.source,
+        payload: {
+          attemptId,
+          txHash: outcome.txHash,
+          ledgerNumber: outcome.ledgerNumber,
+          errorMessage: outcome.errorMessage ?? null,
+        },
+      });
+    });
+
+    if (outcome.status === "FAILED") {
+      throw new BlockchainSubmissionError(outcome.errorMessage ?? "Transaction failed on-chain", {
+        txHash: outcome.txHash,
+        ledgerNumber: outcome.ledgerNumber,
+      });
+    }
+
+    return {
+      attemptId,
+      txHash: outcome.txHash,
+      status: outcome.status,
+      ledgerNumber: outcome.ledgerNumber,
+      errorMessage: outcome.errorMessage,
+    };
+  }
+
+  async getAuditTrail(signingRequestId: string) {
+    const allEvents = await this.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+
+    const chainIntegrity = verifyAuditChain(allEvents);
+    const requestEvents = allEvents
+      .filter((e) => e.entityId === signingRequestId)
+      .map((e) => ({
+        id: e.id,
+        seq: e.seq,
+        entityType: e.entityType,
+        entityId: e.entityId,
+        eventType: e.eventType,
+        actor: e.actor,
+        payload: e.payload,
+        prevEventHash: e.prevEventHash,
+        eventHash: e.eventHash,
+        createdAt: e.createdAt.toISOString(),
+      }));
+
+    return {
+      signingRequestId,
+      chainIntegrity,
+      events: requestEvents,
+    };
+  }
+}
+
+function mapSmartAccount(row: typeof smartAccounts.$inferSelect): SmartAccountDto {
+  return {
+    id: row.id,
+    networkPassphrase: row.networkPassphrase,
+    contractId: row.contractId,
+    label: row.label,
+    currentWasmHash: row.currentWasmHash,
+    authDigestScheme: row.authDigestScheme,
+    schemeOverride: row.schemeOverride,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}

@@ -1,0 +1,137 @@
+import { z } from "zod";
+
+const contractIdSchema = z
+  .string()
+  .regex(/^C[A-Z2-7]{55}$/, "Must be a valid Stellar Soroban contract ID (C...)");
+
+const accountAddressSchema = z
+  .string()
+  .regex(/^G[A-Z2-7]{55}$/, "Must be a valid Stellar Ed25519 public key (G...)");
+
+const hex64Schema = z
+  .string()
+  .regex(/^[0-9a-fA-F]{64}$/, "Must be a 32-byte hex string (64 chars)");
+
+export const participantInputSchema = z.discriminatedUnion("signerType", [
+  z.object({
+    signerType: z.literal("ED25519_EXTERNAL"),
+    verifierAddress: contractIdSchema,
+    publicKeyHex: hex64Schema,
+    label: z.string().max(100).optional(),
+  }),
+  z.object({
+    signerType: z.literal("WEBAUTHN_EXTERNAL"),
+    verifierAddress: contractIdSchema,
+    /**
+     * Canonical 65-byte uncompressed P-256 public key (0x04...) OR 65-byte key
+     * followed by optional credential ID suffix. Stored hex length >= 130 chars.
+     */
+    publicKeyHex: z
+      .string()
+      .regex(/^[0-9a-fA-F]{130,}$/, "WebAuthn key must be >= 65 bytes hex")
+      .refine((v) => v.length % 2 === 0, "Hex string must have even length"),
+    label: z.string().max(100).optional(),
+  }),
+  z.object({
+    signerType: z.literal("DELEGATED_G"),
+    accountAddress: accountAddressSchema,
+    label: z.string().max(100).optional(),
+  }),
+]);
+
+export const registerSmartAccountSchema = z.object({
+  contractId: contractIdSchema,
+  label: z.string().min(1).max(120),
+  networkPassphrase: z.string().min(1).optional(),
+  authDigestSchemeOverride: z.enum(["legacy-concat", "preimage-v1"]).optional(),
+});
+
+export const createSigningRequestSchema = z
+  .object({
+    smartAccountId: z.string().uuid(),
+    title: z.string().min(1).max(160),
+    description: z.string().max(2000).optional(),
+    requiredThreshold: z.coerce.number().int().min(1).max(15),
+    contextRuleIds: z.array(z.coerce.number().int().min(0)).min(1),
+    signatureExpirationLedger: z.coerce.number().int().min(1).optional(),
+    /** Either supply simulatedTransactionXdr OR explicit hostFunctionXdr + authEntryXdrs */
+    simulatedTransactionXdr: z.string().min(1).optional(),
+    hostFunctionXdr: z.string().min(1).optional(),
+    authEntryXdrs: z.array(z.string().min(1)).optional(),
+    participants: z.array(participantInputSchema).min(1),
+    allowWalletMutation: z.boolean().default(false),
+    allowShortExpirationForTest: z.boolean().default(false),
+  })
+  .refine(
+    (v) =>
+      Boolean(v.simulatedTransactionXdr) ||
+      (Boolean(v.hostFunctionXdr) && Boolean(v.authEntryXdrs?.length)),
+    {
+      message:
+        "Provide either simulatedTransactionXdr or both hostFunctionXdr and non-empty authEntryXdrs",
+    },
+  );
+
+export const createSigningSessionSchema = z.object({
+  createdBy: z.string().max(120).optional(),
+});
+
+export const submitSignatureSchema = z.discriminatedUnion("signerType", [
+  z.object({
+    signerType: z.literal("ED25519_EXTERNAL"),
+    authorizationEntryId: z.string().uuid().optional(),
+    sessionId: z.string().uuid().optional(),
+    expectedFrozenContextHash: hex64Schema,
+    verifierAddress: contractIdSchema,
+    publicKeyHex: hex64Schema,
+    /** Raw 64-byte Ed25519 signature over authDigest as 128-char hex */
+    signatureHex: z.string().regex(/^[0-9a-fA-F]{128}$/, "Ed25519 signature must be 64 bytes hex"),
+  }),
+  z.object({
+    signerType: z.literal("WEBAUTHN_EXTERNAL"),
+    authorizationEntryId: z.string().uuid().optional(),
+    sessionId: z.string().uuid().optional(),
+    expectedFrozenContextHash: hex64Schema,
+    verifierAddress: contractIdSchema,
+    publicKeyHex: z
+      .string()
+      .regex(/^[0-9a-fA-F]{130,}$/, "WebAuthn public key must be >= 65 bytes hex")
+      .refine((v) => v.length % 2 === 0, "Hex string must have even length"),
+    authenticatorDataBase64Url: z.string().min(1),
+    clientDataJsonBase64Url: z.string().min(1),
+    /** Raw 64-byte IEEE P1363 (r||s) or DER signature encoded base64url */
+    signatureBase64Url: z.string().min(1),
+  }),
+  z.object({
+    signerType: z.literal("DELEGATED_G"),
+    authorizationEntryId: z.string().uuid().optional(),
+    sessionId: z.string().uuid().optional(),
+    expectedFrozenContextHash: hex64Schema,
+    accountAddress: accountAddressSchema,
+    /** Complete base64 SorobanAuthorizationEntry authorizing __check_auth(delegatedAuthArgs) */
+    signedAuthEntryXdr: z.string().min(1),
+  }),
+]);
+
+export const assembleRequestSchema = z.object({
+  sessionId: z.string().uuid().optional(),
+});
+
+export const resimulateRequestSchema = z.object({
+  sessionId: z.string().uuid().optional(),
+  feePayerAddress: accountAddressSchema,
+  feeStroops: z.string().regex(/^\d+$/).default("100000"),
+});
+
+export const submitRequestSchema = z.discriminatedUnion("channel", [
+  z.object({
+    channel: z.literal("RPC"),
+    sessionId: z.string().uuid().optional(),
+    /** TransactionEnvelope XDR signed by the external fee payer (never stored private key!) */
+    signedTransactionXdr: z.string().min(1),
+  }),
+  z.object({
+    channel: z.literal("RELAYER"),
+    sessionId: z.string().uuid().optional(),
+  }),
+]);
