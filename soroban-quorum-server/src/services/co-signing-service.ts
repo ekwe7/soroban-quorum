@@ -645,6 +645,42 @@ export class CoSigningService {
   }
 
   /**
+   * Ensures an optional sessionId exists in PostgreSQL, belongs to signingRequestId,
+   * and currently has status ACTIVE before recording signatures, assembly, or attempts.
+   */
+  private async assertValidActiveSession(
+    databaseTransaction: QuorumDatabaseTransaction,
+    signingRequestId: string,
+    sessionId?: string,
+  ): Promise<void> {
+    if (!sessionId) {
+      return;
+    }
+
+    const [sessionRow] = await databaseTransaction
+      .select()
+      .from(signingSessions)
+      .where(eq(signingSessions.id, sessionId))
+      .limit(1);
+
+    if (!sessionRow) {
+      throw new NotFoundError(`SigningSession ${sessionId} not found`);
+    }
+
+    if (sessionRow.signingRequestId !== signingRequestId) {
+      throw new ValidationError(
+        `SigningSession ${sessionId} does not belong to SigningRequest ${signingRequestId}`,
+      );
+    }
+
+    if (sessionRow.status !== "ACTIVE") {
+      throw new ConflictError(
+        `SigningSession ${sessionId} is ${sessionRow.status} and can no longer be used`,
+      );
+    }
+  }
+
+  /**
    * Commits lazy EXPIRED state transitions across the signing request, active sessions,
    * and audit hash chain in a standalone transaction so domain errors thrown afterward do
    * not roll back expiration persistence.
@@ -753,6 +789,12 @@ export class CoSigningService {
             `Cannot submit signature when request status is ${signingRequestRow.status}`,
           );
         }
+
+        await this.assertValidActiveSession(
+          databaseTransaction,
+          signingRequestId,
+          input.sessionId,
+        );
 
         if (input.expectedFrozenContextHash.toLowerCase() !== signingRequestRow.frozenContextHash) {
           throw new AuthorizationIntegrityError(
@@ -1027,6 +1069,8 @@ export class CoSigningService {
       throw new ConflictError(`Cannot assemble request in status ${signingRequestRow.status}`);
     }
 
+    await this.assertValidActiveSession(databaseTransaction, signingRequestId, sessionId);
+
     const [smartAccount] = await databaseTransaction
       .select()
       .from(smartAccounts)
@@ -1266,9 +1310,11 @@ export class CoSigningService {
     });
 
     const attemptId = crypto.randomUUID();
-    const now = new Date();
-    await this.db.transaction(async (tx) => {
-      await tx.insert(transactionAttempts).values({
+    const attemptTimestamp = new Date();
+    await this.db.transaction(async (databaseTransaction) => {
+      await this.assertValidActiveSession(databaseTransaction, signingRequestId, input.sessionId);
+
+      await databaseTransaction.insert(transactionAttempts).values({
         id: attemptId,
         signingRequestId,
         sessionId: input.sessionId ?? null,
@@ -1279,11 +1325,11 @@ export class CoSigningService {
         txHash: null,
         ledgerNumber: resim.latestLedger,
         errorMessage: null,
-        createdAt: now,
-        updatedAt: now,
+        createdAt: attemptTimestamp,
+        updatedAt: attemptTimestamp,
       });
 
-      await appendAuditEvent(tx, {
+      await appendAuditEvent(databaseTransaction, {
         entityType: "TRANSACTION_ATTEMPT",
         entityId: signingRequestId,
         eventType: "TRANSACTION_RESIMULATED",
@@ -1619,15 +1665,36 @@ export class CoSigningService {
         })
         .where(eq(signingRequests.id, signingRequestId));
 
-      if (submissionOutcome.status === "SUCCESS" && input.sessionId) {
+      if (submissionOutcome.status === "SUCCESS") {
+        if (input.sessionId) {
+          await databaseTransaction
+            .update(signingSessions)
+            .set({
+              status: "COMPLETED",
+              closedAt: finalizationTimestamp,
+              updatedAt: finalizationTimestamp,
+            })
+            .where(
+              and(
+                eq(signingSessions.id, input.sessionId),
+                eq(signingSessions.signingRequestId, signingRequestId),
+              ),
+            );
+        }
+
         await databaseTransaction
           .update(signingSessions)
           .set({
-            status: "COMPLETED",
+            status: "CLOSED",
             closedAt: finalizationTimestamp,
             updatedAt: finalizationTimestamp,
           })
-          .where(eq(signingSessions.id, input.sessionId));
+          .where(
+            and(
+              eq(signingSessions.signingRequestId, signingRequestId),
+              eq(signingSessions.status, "ACTIVE"),
+            ),
+          );
       }
 
       await appendAuditEvent(databaseTransaction, {
