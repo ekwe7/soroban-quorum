@@ -8,6 +8,7 @@ import type { OpenZeppelinRelayerClient } from "./integrations/openzeppelin/inde
 import { createHealthRoutes } from "./routes/health.js";
 import { createSmartAccountRoutes } from "./routes/smart-accounts.js";
 import { createSigningRequestRoutes } from "./routes/signing-requests.js";
+import { createOperatorAuthHook } from "./middleware/auth.js";
 import { CoSigningService } from "./services/co-signing-service.js";
 
 export interface BuildAppOptions {
@@ -58,9 +59,11 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     relayerClient: opts.relayerClient,
   });
 
+  const operatorAuthHook = createOperatorAuthHook(opts.config);
+
   await app.register(createHealthRoutes({ db: opts.db, rpcClient: opts.rpcClient }));
-  await app.register(createSmartAccountRoutes(service));
-  await app.register(createSigningRequestRoutes(service));
+  await app.register(createSmartAccountRoutes(service, operatorAuthHook));
+  await app.register(createSigningRequestRoutes(service, operatorAuthHook));
 
   app.log.debug({ config: redactConfigForLogs(opts.config) }, "Soroban Quorum API initialized");
   return app;

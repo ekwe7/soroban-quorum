@@ -1,28 +1,38 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
 import { registerSmartAccountSchema } from "../shared/schemas.js";
 import type { CoSigningService } from "../services/co-signing-service.js";
 
-export function createSmartAccountRoutes(service: CoSigningService): FastifyPluginAsync {
-  return async (app) => {
-    app.post("/v1/smart-accounts", async (req, reply) => {
-      const parsed = registerSmartAccountSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new ValidationError("Invalid smart account registration payload", {
-          issues: parsed.error.issues,
+export function createSmartAccountRoutes(
+  service: CoSigningService,
+  operatorAuthHook: preHandlerAsyncHookHandler,
+): FastifyPluginAsync {
+  return async (fastifyInstance) => {
+    fastifyInstance.post(
+      "/v1/smart-accounts",
+      { preHandler: operatorAuthHook },
+      async (request, reply) => {
+        const parsedPayload = registerSmartAccountSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid smart account registration payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        const createdAccount = await service.registerSmartAccount({
+          ...parsedPayload.data,
+          actor: request.operatorActor,
         });
-      }
-      const created = await service.registerSmartAccount(parsed.data);
-      reply.status(201);
-      return created;
-    });
+        reply.status(201);
+        return createdAccount;
+      },
+    );
 
-    app.get("/v1/smart-accounts", async () => ({
+    fastifyInstance.get("/v1/smart-accounts", async () => ({
       accounts: await service.listSmartAccounts(),
     }));
 
-    app.get<{ Params: { id: string } }>("/v1/smart-accounts/:id", async (req) => {
-      return service.getSmartAccount(req.params.id);
+    fastifyInstance.get<{ Params: { id: string } }>("/v1/smart-accounts/:id", async (request) => {
+      return service.getSmartAccount(request.params.id);
     });
   };
 }

@@ -88,6 +88,36 @@ function buildSimulatedTxXdr(contractId: string, expirationLedger: number, fnNam
   return tx.toXDR();
 }
 
+function buildSignedOuterSubmissionTransactionXdr(params: {
+  feePayerKeypair: Keypair;
+  hostFunctionXdr: string;
+  assembledAuthEntryXdrs: string[];
+}): string {
+  const parsedHostFunction = xdr.HostFunction.fromXDR(params.hostFunctionXdr, "base64");
+  const parsedAuthEntries = params.assembledAuthEntryXdrs.map((encodedEntry) =>
+    xdr.SorobanAuthorizationEntry.fromXDR(encodedEntry, "base64"),
+  );
+  const outerTransaction = new TransactionBuilder(
+    {
+      accountId: () => params.feePayerKeypair.publicKey(),
+      sequenceNumber: () => "1",
+      incrementSequenceNumber: () => {},
+    },
+    { fee: "100", networkPassphrase: Networks.TESTNET },
+  )
+    .addOperation(
+      Operation.invokeHostFunction({
+        func: parsedHostFunction,
+        auth: parsedAuthEntries,
+      }),
+    )
+    .setTimeout(60)
+    .build();
+
+  outerTransaction.sign(params.feePayerKeypair);
+  return outerTransaction.toXDR();
+}
+
 describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
   const cfg = loadConfig();
   let conn: DatabaseConnection;
@@ -571,6 +601,568 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     );
     expect(expiredAuditEvents).toHaveLength(1);
     expect(expiredAuditEvents[0].actor).toBe("system");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("prevents concurrent double broadcasts by claiming SUBMITTED atomically and rejecting competing calls with 409", async () => {
+    const rpcClient = createRpcHarness();
+    let broadcastInvocationCount = 0;
+    const expectedTransactionHash = "a".repeat(64);
+    rpcClient.sendSignedTransactionAndPoll = async () => {
+      broadcastInvocationCount += 1;
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 150));
+      return {
+        txHash: expectedTransactionHash,
+        status: "SUCCESS",
+        ledgerNumber: 100_050,
+      };
+    };
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const feePayerKeypair = Keypair.random();
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Concurrent Claim Lock Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Concurrent Broadcast Guard",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    const readySignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(readySignatureResponse.statusCode).toBe(200);
+    expect(readySignatureResponse.json().status).toBe("READY");
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: createdRequest.sessions[0].id },
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    const assembledBody = assembleResponse.json();
+
+    const signedOuterTransactionXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair,
+      hostFunctionXdr: assembledBody.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembledBody.assembledAuthEntryXdrs,
+    });
+
+    const [firstSubmissionResponse, secondSubmissionResponse] = await Promise.all([
+      application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${createdRequest.id}/submit`,
+        payload: {
+          channel: "RPC",
+          sessionId: createdRequest.sessions[0].id,
+          signedTransactionXdr: signedOuterTransactionXdr,
+        },
+      }),
+      application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${createdRequest.id}/submit`,
+        payload: {
+          channel: "RPC",
+          sessionId: createdRequest.sessions[0].id,
+          signedTransactionXdr: signedOuterTransactionXdr,
+        },
+      }),
+    ]);
+
+    const submissionStatusCodes = [
+      firstSubmissionResponse.statusCode,
+      secondSubmissionResponse.statusCode,
+    ].sort((leftCode, rightCode) => leftCode - rightCode);
+    expect(submissionStatusCodes).toEqual([200, 409]);
+
+    const rejectedResponse =
+      firstSubmissionResponse.statusCode === 409
+        ? firstSubmissionResponse
+        : secondSubmissionResponse;
+    expect(rejectedResponse.json().error.code).toBe("CONFLICT");
+    expect(broadcastInvocationCount).toBe(1);
+
+    const finalRequestResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(finalRequestResponse.statusCode).toBe(200);
+    const finalRequestDetail = finalRequestResponse.json();
+    expect(finalRequestDetail.status).toBe("EXECUTED");
+    expect(finalRequestDetail.attempts).toHaveLength(1);
+    expect(finalRequestDetail.attempts[0].status).toBe("SUCCESS");
+    expect(finalRequestDetail.attempts[0].txHash).toBe(expectedTransactionHash);
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("rejects tampered signedTransactionXdr with 422 before claiming SUBMITTED so a valid retry immediately succeeds", async () => {
+    const rpcClient = createRpcHarness();
+    let broadcastInvocationCount = 0;
+    const expectedTransactionHash = "b".repeat(64);
+    rpcClient.sendSignedTransactionAndPoll = async () => {
+      broadcastInvocationCount += 1;
+      return {
+        txHash: expectedTransactionHash,
+        status: "SUCCESS",
+        ledgerNumber: 100_060,
+      };
+    };
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const feePayerKeypair = Keypair.random();
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Non-Poisoning Validation Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Tampered XDR Retry Check",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    const readySignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(readySignatureResponse.statusCode).toBe(200);
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: createdRequest.sessions[0].id },
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    const assembledBody = assembleResponse.json();
+
+    const tamperedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const tamperedSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: createdRequest.sessions[0].id,
+        signedTransactionXdr: tamperedTransactionXdr,
+      },
+    });
+    expect(tamperedSubmitResponse.statusCode).toBe(422);
+    expect(tamperedSubmitResponse.json().error.code).toBe("AUTHORIZATION_INTEGRITY_ERROR");
+    expect(broadcastInvocationCount).toBe(0);
+
+    const intermediateRequestResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(intermediateRequestResponse.statusCode).toBe(200);
+    expect(intermediateRequestResponse.json().status).toBe("READY");
+    expect(intermediateRequestResponse.json().attempts).toHaveLength(0);
+
+    const validOuterTransactionXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair,
+      hostFunctionXdr: assembledBody.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembledBody.assembledAuthEntryXdrs,
+    });
+    const retrySubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: createdRequest.sessions[0].id,
+        signedTransactionXdr: validOuterTransactionXdr,
+      },
+    });
+    expect(retrySubmitResponse.statusCode).toBe(200);
+    expect(retrySubmitResponse.json().status).toBe("SUCCESS");
+    expect(broadcastInvocationCount).toBe(1);
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("marks claimed attempt and request FAILED when external RPC broadcast throws a transport error", async () => {
+    const rpcClient = createRpcHarness();
+    rpcClient.sendSignedTransactionAndPoll = async () => {
+      throw new Error("RPC socket hang up");
+    };
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const feePayerKeypair = Keypair.random();
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Transport Error Finalization Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Transport Error Cleanup",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    const readySignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(readySignatureResponse.statusCode).toBe(200);
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: createdRequest.sessions[0].id },
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    const assembledBody = assembleResponse.json();
+
+    const signedOuterTransactionXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair,
+      hostFunctionXdr: assembledBody.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembledBody.assembledAuthEntryXdrs,
+    });
+
+    const failedTransportResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: createdRequest.sessions[0].id,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(failedTransportResponse.statusCode).toBe(502);
+    expect(failedTransportResponse.json().error.code).toBe("BLOCKCHAIN_SUBMISSION_ERROR");
+
+    const finalRequestResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(finalRequestResponse.statusCode).toBe(200);
+    const finalRequestDetail = finalRequestResponse.json();
+    expect(finalRequestDetail.status).toBe("FAILED");
+    expect(finalRequestDetail.attempts).toHaveLength(1);
+    expect(finalRequestDetail.attempts[0].status).toBe("FAILED");
+    expect(finalRequestDetail.attempts[0].errorMessage).toBe("RPC socket hang up");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("enforces operator Bearer authentication on mutation routes while keeping health probes and participant signing open", async () => {
+    const rpcClient = createRpcHarness();
+    const feePayerKeypair = Keypair.random();
+    rpcClient.resimulateAndAssemble = async ({ hostFunctionXdr, signedAuthEntryXdrs }) => ({
+      assembledTransactionXdr: buildSignedOuterSubmissionTransactionXdr({
+        feePayerKeypair,
+        hostFunctionXdr,
+        assembledAuthEntryXdrs: signedAuthEntryXdrs,
+      }),
+      minResourceFee: "1200",
+      latestLedger: currentLedger,
+      authEntryCount: signedAuthEntryXdrs.length,
+    });
+
+    const configuredOperatorToken = "integration-operator-secret-token-99";
+    const authenticatedConfig = {
+      ...cfg,
+      operatorApiToken: configuredOperatorToken,
+      allowUnauthenticatedProxyMode: false,
+    };
+
+    const application = await buildApp({
+      config: authenticatedConfig,
+      db: conn.db,
+      rpcClient,
+    });
+
+    // Health probes remain open without Authorization header
+    const healthResponse = await application.inject({ method: "GET", url: "/health" });
+    expect(healthResponse.statusCode).toBe(200);
+    const readyResponse = await application.inject({ method: "GET", url: "/ready" });
+    expect(readyResponse.statusCode).toBe(200);
+
+    // Operator registration rejects missing or incorrect Bearer tokens
+    const missingAuthSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(missingAuthSmartAccountResponse.statusCode).toBe(401);
+    expect(missingAuthSmartAccountResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    const wrongTokenSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: { authorization: "Bearer wrong-operator-token-00" },
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(wrongTokenSmartAccountResponse.statusCode).toBe(401);
+    expect(wrongTokenSmartAccountResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    // Valid Bearer + x-quorum-actor succeeds and preserves actor in audit trail
+    const authorizedSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "treasury-operator",
+      },
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(authorizedSmartAccountResponse.statusCode).toBe(201);
+    const registeredSmartAccount = authorizedSmartAccountResponse.json();
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+
+    const missingAuthCreateRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Protected Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(missingAuthCreateRequestResponse.statusCode).toBe(401);
+
+    const authorizedCreateRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "governance-proposer",
+      },
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Protected Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Co-Signer One",
+          },
+        ],
+      },
+    });
+    expect(authorizedCreateRequestResponse.statusCode).toBe(201);
+    const createdRequest = authorizedCreateRequestResponse.json();
+    expect(createdRequest.sessions[0].createdBy).toBe("governance-proposer");
+
+    // Participant signature endpoint stays usable without operator Bearer token
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+    const unauthenticatedSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(unauthenticatedSignatureResponse.statusCode).toBe(200);
+    expect(unauthenticatedSignatureResponse.json().status).toBe("READY");
+
+    // Protected lifecycle endpoints reject unauthenticated calls with 401
+    const unauthenticatedSessionsResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/sessions`,
+      payload: {},
+    });
+    expect(unauthenticatedSessionsResponse.statusCode).toBe(401);
+
+    const unauthenticatedAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: {},
+    });
+    expect(unauthenticatedAssembleResponse.statusCode).toBe(401);
+
+    const unauthenticatedResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/resimulate`,
+      payload: { feePayerAddress: feePayerKeypair.publicKey() },
+    });
+    expect(unauthenticatedResimulateResponse.statusCode).toBe(401);
+
+    const unauthenticatedSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: { channel: "RELAYER" },
+    });
+    expect(unauthenticatedSubmitResponse.statusCode).toBe(401);
+
+    // Authorized operator resimulation succeeds with valid Bearer token
+    const authorizedResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/resimulate`,
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "submission-operator",
+      },
+      payload: {
+        sessionId: createdRequest.sessions[0].id,
+        feePayerAddress: feePayerKeypair.publicKey(),
+      },
+    });
+    expect(authorizedResimulateResponse.statusCode).toBe(200);
+    expect(authorizedResimulateResponse.json().assembledAuthEntryXdrs).toHaveLength(1);
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const registrationAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === registeredSmartAccount.id &&
+        auditEvent.eventType === "SMART_ACCOUNT_REGISTERED",
+    );
+    const requestCreationAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === createdRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_CREATED",
+    );
+    expect(registrationAudit?.actor).toBe("treasury-operator");
+    expect(requestCreationAudit?.actor).toBe("governance-proposer");
     expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
 
     await application.close();
