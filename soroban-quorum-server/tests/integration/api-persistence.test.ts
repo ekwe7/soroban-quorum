@@ -17,6 +17,7 @@ import {
   eq,
   runMigrations,
   signingRequests,
+  signingSessions,
   smartAccounts,
   verifyAuditChain,
   auditEvents,
@@ -1163,6 +1164,300 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     );
     expect(registrationAudit?.actor).toBe("treasury-operator");
     expect(requestCreationAudit?.actor).toBe("governance-proposer");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("validates sessionId ownership and active status across endpoints and closes sibling ACTIVE sessions on execution", async () => {
+    const rpcClient = createRpcHarness();
+    const feePayerKeypair = Keypair.random();
+    const expectedTransactionHash = "c".repeat(64);
+    rpcClient.resimulateAndAssemble = async ({ hostFunctionXdr, signedAuthEntryXdrs }) => ({
+      assembledTransactionXdr: buildSignedOuterSubmissionTransactionXdr({
+        feePayerKeypair,
+        hostFunctionXdr,
+        assembledAuthEntryXdrs: signedAuthEntryXdrs,
+      }),
+      minResourceFee: "1200",
+      latestLedger: currentLedger,
+      authEntryCount: signedAuthEntryXdrs.length,
+    });
+    rpcClient.sendSignedTransactionAndPoll = async () => ({
+      txHash: expectedTransactionHash,
+      status: "SUCCESS",
+      ledgerNumber: 100_070,
+    });
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Session Ownership Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const firstSimulatedTransactionXdr = buildSimulatedTxXdr(
+      SAMPLE_ACCOUNT_C,
+      100_500,
+      "transfer",
+    );
+    const secondSimulatedTransactionXdr = buildSimulatedTxXdr(
+      SAMPLE_ACCOUNT_C,
+      100_600,
+      "transfer",
+    );
+
+    const requestAResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Primary Request A",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: firstSimulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(requestAResponse.statusCode).toBe(201);
+    const requestA = requestAResponse.json();
+    const sessionA1Id = requestA.sessions[0].id as string;
+
+    const sessionA2Response = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/sessions`,
+      payload: { createdBy: "sibling-cosigner" },
+    });
+    expect(sessionA2Response.statusCode).toBe(201);
+    const sessionA2Id = sessionA2Response.json().sessionId as string;
+
+    const sessionA3Response = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/sessions`,
+      payload: { createdBy: "revoked-cosigner" },
+    });
+    expect(sessionA3Response.statusCode).toBe(201);
+    const sessionA3Id = sessionA3Response.json().sessionId as string;
+
+    await conn.db
+      .update(signingSessions)
+      .set({ status: "CLOSED", closedAt: new Date(), updatedAt: new Date() })
+      .where(eq(signingSessions.id, sessionA3Id));
+
+    const requestBResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Separate Request B",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: secondSimulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(requestBResponse.statusCode).toBe(201);
+    const requestB = requestBResponse.json();
+    const foreignSessionB1Id = requestB.sessions[0].id as string;
+
+    const unknownSessionId = crypto.randomUUID();
+    const authorizationDigestA = Buffer.from(requestA.entries[0].authDigestHex, "hex");
+    const validSignatureHexA = Buffer.from(ed25519Keypair.sign(authorizationDigestA)).toString(
+      "hex",
+    );
+
+    // 1. Signature endpoint rejects unknown (404), cross-request (400), and closed (409) sessions
+    const unknownSessionSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: unknownSessionId,
+        expectedFrozenContextHash: requestA.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validSignatureHexA,
+      },
+    });
+    expect(unknownSessionSignatureResponse.statusCode).toBe(404);
+    expect(unknownSessionSignatureResponse.json().error.code).toBe("NOT_FOUND");
+
+    const foreignSessionSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: foreignSessionB1Id,
+        expectedFrozenContextHash: requestA.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validSignatureHexA,
+      },
+    });
+    expect(foreignSessionSignatureResponse.statusCode).toBe(400);
+    expect(foreignSessionSignatureResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const closedSessionSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: sessionA3Id,
+        expectedFrozenContextHash: requestA.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validSignatureHexA,
+      },
+    });
+    expect(closedSessionSignatureResponse.statusCode).toBe(409);
+    expect(closedSessionSignatureResponse.json().error.code).toBe("CONFLICT");
+
+    // Valid active sessionA1 promotes requestA to READY
+    const validSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: sessionA1Id,
+        expectedFrozenContextHash: requestA.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validSignatureHexA,
+      },
+    });
+    expect(validSignatureResponse.statusCode).toBe(200);
+    expect(validSignatureResponse.json().status).toBe("READY");
+
+    // 2. Assemble & resimulate validate sessionId ownership & status cleanly
+    const unknownAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/assemble`,
+      payload: { sessionId: unknownSessionId },
+    });
+    expect(unknownAssembleResponse.statusCode).toBe(404);
+
+    const foreignAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/assemble`,
+      payload: { sessionId: foreignSessionB1Id },
+    });
+    expect(foreignAssembleResponse.statusCode).toBe(400);
+
+    const closedResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/resimulate`,
+      payload: {
+        sessionId: sessionA3Id,
+        feePayerAddress: feePayerKeypair.publicKey(),
+      },
+    });
+    expect(closedResimulateResponse.statusCode).toBe(409);
+
+    const validAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/assemble`,
+      payload: { sessionId: sessionA1Id },
+    });
+    expect(validAssembleResponse.statusCode).toBe(200);
+    const assembledBody = validAssembleResponse.json();
+
+    const signedOuterTransactionXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair,
+      hostFunctionXdr: assembledBody.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembledBody.assembledAuthEntryXdrs,
+    });
+
+    // 3. Submit validates sessionId before claiming SUBMITTED
+    const unknownSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: unknownSessionId,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(unknownSubmitResponse.statusCode).toBe(404);
+
+    const foreignSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: foreignSessionB1Id,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(foreignSubmitResponse.statusCode).toBe(400);
+
+    const closedSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: sessionA3Id,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(closedSubmitResponse.statusCode).toBe(409);
+
+    // 4. Successful submission completes sessionA1 and closes remaining ACTIVE sibling sessionA2
+    const validSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${requestA.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: sessionA1Id,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(validSubmitResponse.statusCode).toBe(200);
+    expect(validSubmitResponse.json().status).toBe("SUCCESS");
+
+    const finalRequestAResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${requestA.id}`,
+    });
+    expect(finalRequestAResponse.statusCode).toBe(200);
+    const finalRequestADetail = finalRequestAResponse.json();
+    expect(finalRequestADetail.status).toBe("EXECUTED");
+
+    const sessionA1Final = finalRequestADetail.sessions.find(
+      (sessionRecord: { id: string }) => sessionRecord.id === sessionA1Id,
+    );
+    const sessionA2Final = finalRequestADetail.sessions.find(
+      (sessionRecord: { id: string }) => sessionRecord.id === sessionA2Id,
+    );
+    const sessionA3Final = finalRequestADetail.sessions.find(
+      (sessionRecord: { id: string }) => sessionRecord.id === sessionA3Id,
+    );
+    expect(sessionA1Final?.status).toBe("COMPLETED");
+    expect(sessionA1Final?.closedAt).not.toBeNull();
+    expect(sessionA2Final?.status).toBe("CLOSED");
+    expect(sessionA2Final?.closedAt).not.toBeNull();
+    expect(sessionA3Final?.status).toBe("CLOSED");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
     expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
 
     await application.close();
