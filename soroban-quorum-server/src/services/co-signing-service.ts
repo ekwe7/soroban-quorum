@@ -113,6 +113,7 @@ export class CoSigningService {
     label: string;
     networkPassphrase?: string;
     authDigestSchemeOverride?: AuthDigestScheme;
+    actor?: string;
   }): Promise<SmartAccountDto> {
     const passphrase = input.networkPassphrase ?? this.config.stellarNetworkPassphrase;
     if (passphrase !== this.config.stellarNetworkPassphrase) {
@@ -168,7 +169,7 @@ export class CoSigningService {
         entityType: "SMART_ACCOUNT",
         entityId: inserted.id,
         eventType: "SMART_ACCOUNT_REGISTERED",
-        actor: "operator",
+        actor: input.actor ?? "operator",
         payload: {
           contractId: inserted.contractId,
           networkPassphrase: inserted.networkPassphrase,
@@ -228,6 +229,7 @@ export class CoSigningService {
     >;
     allowWalletMutation: boolean;
     allowShortExpirationForTest: boolean;
+    actor?: string;
   }): Promise<SigningRequestDetailDto> {
     const [account] = await this.db
       .select()
@@ -422,7 +424,7 @@ export class CoSigningService {
         id: initialSessionId,
         signingRequestId: requestId,
         status: "ACTIVE",
-        createdBy: "initiator",
+        createdBy: input.actor ?? "initiator",
         lastAssembledAuthXdrs: null,
         createdAt: now,
         updatedAt: now,
@@ -433,7 +435,7 @@ export class CoSigningService {
         entityType: "SIGNING_REQUEST",
         entityId: requestId,
         eventType: "SIGNING_REQUEST_CREATED",
-        actor: "initiator",
+        actor: input.actor ?? "initiator",
         payload: {
           smartAccountId: account.id,
           smartAccountContractId: account.contractId,
@@ -996,6 +998,7 @@ export class CoSigningService {
     signingRequestId: string,
     latestLedger: number,
     sessionId?: string,
+    actor?: string,
   ): Promise<AuthorizationAssemblyTransactionResult> {
     const [signingRequestRow] = await databaseTransaction
       .select()
@@ -1182,7 +1185,7 @@ export class CoSigningService {
       entityType: "SIGNING_REQUEST",
       entityId: signingRequestId,
       eventType: "AUTHORIZATION_ASSEMBLED",
-      actor: "system",
+      actor: actor ?? "system",
       payload: {
         sessionId: sessionId ?? null,
         assembledCount: assembledAuthEntryXdrs.length,
@@ -1200,6 +1203,7 @@ export class CoSigningService {
   async assembleAuthorization(
     signingRequestId: string,
     sessionId?: string,
+    actor?: string,
   ): Promise<{
     hostFunctionXdr: string;
     assembledAuthEntryXdrs: string[];
@@ -1214,6 +1218,7 @@ export class CoSigningService {
           signingRequestId,
           latestLedger,
           sessionId,
+          actor,
         ),
       );
 

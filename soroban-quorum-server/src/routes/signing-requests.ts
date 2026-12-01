@@ -1,4 +1,4 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
 import {
   assembleRequestSchema,
@@ -10,74 +10,124 @@ import {
 } from "../shared/schemas.js";
 import type { CoSigningService } from "../services/co-signing-service.js";
 
-export function createSigningRequestRoutes(service: CoSigningService): FastifyPluginAsync {
-  return async (app) => {
-    app.post("/v1/signing-requests", async (req, reply) => {
-      const parsed = createSigningRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new ValidationError("Invalid signing request payload", {
-          issues: parsed.error.issues,
+export function createSigningRequestRoutes(
+  service: CoSigningService,
+  operatorAuthHook: preHandlerAsyncHookHandler,
+): FastifyPluginAsync {
+  return async (fastifyInstance) => {
+    fastifyInstance.post(
+      "/v1/signing-requests",
+      { preHandler: operatorAuthHook },
+      async (request, reply) => {
+        const parsedPayload = createSigningRequestSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid signing request payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        const createdRequest = await service.createSigningRequest({
+          ...parsedPayload.data,
+          actor: request.operatorActor,
         });
-      }
-      const created = await service.createSigningRequest(parsed.data);
-      reply.status(201);
-      return created;
-    });
+        reply.status(201);
+        return createdRequest;
+      },
+    );
 
-    app.get("/v1/signing-requests", async () => ({
+    fastifyInstance.get("/v1/signing-requests", async () => ({
       requests: await service.listSigningRequests(),
     }));
 
-    app.get<{ Params: { id: string } }>("/v1/signing-requests/:id", async (req) => {
-      return service.getSigningRequest(req.params.id);
-    });
+    fastifyInstance.get<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id",
+      async (request) => {
+        return service.getSigningRequest(request.params.id);
+      },
+    );
 
-    app.post<{ Params: { id: string } }>("/v1/signing-requests/:id/sessions", async (req, reply) => {
-      const parsed = createSigningSessionSchema.safeParse(req.body ?? {});
-      if (!parsed.success) {
-        throw new ValidationError("Invalid session payload", { issues: parsed.error.issues });
-      }
-      const res = await service.createOrGetSigningSession(req.params.id, parsed.data.createdBy);
-      reply.status(201);
-      return res;
-    });
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/sessions",
+      { preHandler: operatorAuthHook },
+      async (request, reply) => {
+        const parsedPayload = createSigningSessionSchema.safeParse(request.body ?? {});
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid session payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        const createdSession = await service.createOrGetSigningSession(
+          request.params.id,
+          parsedPayload.data.createdBy ?? request.operatorActor,
+        );
+        reply.status(201);
+        return createdSession;
+      },
+    );
 
-    app.post<{ Params: { id: string } }>("/v1/signing-requests/:id/signatures", async (req) => {
-      const parsed = submitSignatureSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new ValidationError("Invalid signature submission payload", {
-          issues: parsed.error.issues,
-        });
-      }
-      return service.submitSignature(req.params.id, parsed.data);
-    });
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/signatures",
+      async (request) => {
+        const parsedPayload = submitSignatureSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid signature submission payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.submitSignature(request.params.id, parsedPayload.data);
+      },
+    );
 
-    app.post<{ Params: { id: string } }>("/v1/signing-requests/:id/assemble", async (req) => {
-      const parsed = assembleRequestSchema.safeParse(req.body ?? {});
-      if (!parsed.success) {
-        throw new ValidationError("Invalid assemble payload", { issues: parsed.error.issues });
-      }
-      return service.assembleAuthorization(req.params.id, parsed.data.sessionId);
-    });
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/assemble",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const parsedPayload = assembleRequestSchema.safeParse(request.body ?? {});
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid assemble payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.assembleAuthorization(
+          request.params.id,
+          parsedPayload.data.sessionId,
+          request.operatorActor,
+        );
+      },
+    );
 
-    app.post<{ Params: { id: string } }>("/v1/signing-requests/:id/resimulate", async (req) => {
-      const parsed = resimulateRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new ValidationError("Invalid resimulate payload", { issues: parsed.error.issues });
-      }
-      return service.resimulateTransaction(req.params.id, parsed.data);
-    });
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/resimulate",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const parsedPayload = resimulateRequestSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid resimulate payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.resimulateTransaction(request.params.id, parsedPayload.data);
+      },
+    );
 
-    app.post<{ Params: { id: string } }>("/v1/signing-requests/:id/submit", async (req) => {
-      const parsed = submitRequestSchema.safeParse(req.body);
-      if (!parsed.success) {
-        throw new ValidationError("Invalid submit payload", { issues: parsed.error.issues });
-      }
-      return service.submitTransaction(req.params.id, parsed.data);
-    });
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/submit",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const parsedPayload = submitRequestSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid submit payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.submitTransaction(request.params.id, parsedPayload.data);
+      },
+    );
 
-    app.get<{ Params: { id: string } }>("/v1/signing-requests/:id/audit", async (req) => {
-      return service.getAuditTrail(req.params.id);
-    });
+    fastifyInstance.get<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/audit",
+      async (request) => {
+        return service.getAuditTrail(request.params.id);
+      },
+    );
   };
 }

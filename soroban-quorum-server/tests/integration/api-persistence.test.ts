@@ -969,4 +969,202 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("enforces operator Bearer authentication on mutation routes while keeping health probes and participant signing open", async () => {
+    const rpcClient = createRpcHarness();
+    const feePayerKeypair = Keypair.random();
+    rpcClient.resimulateAndAssemble = async ({ hostFunctionXdr, signedAuthEntryXdrs }) => ({
+      assembledTransactionXdr: buildSignedOuterSubmissionTransactionXdr({
+        feePayerKeypair,
+        hostFunctionXdr,
+        assembledAuthEntryXdrs: signedAuthEntryXdrs,
+      }),
+      minResourceFee: "1200",
+      latestLedger: currentLedger,
+      authEntryCount: signedAuthEntryXdrs.length,
+    });
+
+    const configuredOperatorToken = "integration-operator-secret-token-99";
+    const authenticatedConfig = {
+      ...cfg,
+      operatorApiToken: configuredOperatorToken,
+      allowUnauthenticatedProxyMode: false,
+    };
+
+    const application = await buildApp({
+      config: authenticatedConfig,
+      db: conn.db,
+      rpcClient,
+    });
+
+    // Health probes remain open without Authorization header
+    const healthResponse = await application.inject({ method: "GET", url: "/health" });
+    expect(healthResponse.statusCode).toBe(200);
+    const readyResponse = await application.inject({ method: "GET", url: "/ready" });
+    expect(readyResponse.statusCode).toBe(200);
+
+    // Operator registration rejects missing or incorrect Bearer tokens
+    const missingAuthSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(missingAuthSmartAccountResponse.statusCode).toBe(401);
+    expect(missingAuthSmartAccountResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    const wrongTokenSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: { authorization: "Bearer wrong-operator-token-00" },
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(wrongTokenSmartAccountResponse.statusCode).toBe(401);
+    expect(wrongTokenSmartAccountResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    // Valid Bearer + x-quorum-actor succeeds and preserves actor in audit trail
+    const authorizedSmartAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "treasury-operator",
+      },
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Auth Perimeter Vault" },
+    });
+    expect(authorizedSmartAccountResponse.statusCode).toBe(201);
+    const registeredSmartAccount = authorizedSmartAccountResponse.json();
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+
+    const missingAuthCreateRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Protected Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(missingAuthCreateRequestResponse.statusCode).toBe(401);
+
+    const authorizedCreateRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "governance-proposer",
+      },
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Protected Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Co-Signer One",
+          },
+        ],
+      },
+    });
+    expect(authorizedCreateRequestResponse.statusCode).toBe(201);
+    const createdRequest = authorizedCreateRequestResponse.json();
+    expect(createdRequest.sessions[0].createdBy).toBe("governance-proposer");
+
+    // Participant signature endpoint stays usable without operator Bearer token
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+    const unauthenticatedSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(unauthenticatedSignatureResponse.statusCode).toBe(200);
+    expect(unauthenticatedSignatureResponse.json().status).toBe("READY");
+
+    // Protected lifecycle endpoints reject unauthenticated calls with 401
+    const unauthenticatedSessionsResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/sessions`,
+      payload: {},
+    });
+    expect(unauthenticatedSessionsResponse.statusCode).toBe(401);
+
+    const unauthenticatedAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: {},
+    });
+    expect(unauthenticatedAssembleResponse.statusCode).toBe(401);
+
+    const unauthenticatedResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/resimulate`,
+      payload: { feePayerAddress: feePayerKeypair.publicKey() },
+    });
+    expect(unauthenticatedResimulateResponse.statusCode).toBe(401);
+
+    const unauthenticatedSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: { channel: "RELAYER" },
+    });
+    expect(unauthenticatedSubmitResponse.statusCode).toBe(401);
+
+    // Authorized operator resimulation succeeds with valid Bearer token
+    const authorizedResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/resimulate`,
+      headers: {
+        authorization: `Bearer ${configuredOperatorToken}`,
+        "x-quorum-actor": "submission-operator",
+      },
+      payload: {
+        sessionId: createdRequest.sessions[0].id,
+        feePayerAddress: feePayerKeypair.publicKey(),
+      },
+    });
+    expect(authorizedResimulateResponse.statusCode).toBe(200);
+    expect(authorizedResimulateResponse.json().assembledAuthEntryXdrs).toHaveLength(1);
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const registrationAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === registeredSmartAccount.id &&
+        auditEvent.eventType === "SMART_ACCOUNT_REGISTERED",
+    );
+    const requestCreationAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === createdRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_CREATED",
+    );
+    expect(registrationAudit?.actor).toBe("treasury-operator");
+    expect(requestCreationAudit?.actor).toBe("governance-proposer");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

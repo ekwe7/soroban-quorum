@@ -50,7 +50,34 @@ const envSchema = z.object({
   WORKER_RUN_ONCE: z
     .enum(["true", "false"])
     .default("false")
-    .transform((v) => v === "true"),
+    .transform((rawFlag) => rawFlag === "true"),
+  OPERATOR_API_TOKEN: z
+    .string()
+    .optional()
+    .transform((rawToken) =>
+      rawToken && rawToken.trim().length > 0 ? rawToken.trim() : undefined,
+    )
+    .refine(
+      (trimmedToken) => !trimmedToken || trimmedToken.length >= 16,
+      "OPERATOR_API_TOKEN must be at least 16 characters when configured",
+    ),
+  ALLOW_UNAUTHENTICATED_PROXY_MODE: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((rawFlag) => rawFlag === "true"),
+}).superRefine((parsedEnvironment, refinementContext) => {
+  if (
+    parsedEnvironment.NODE_ENV === "production" &&
+    !parsedEnvironment.OPERATOR_API_TOKEN &&
+    !parsedEnvironment.ALLOW_UNAUTHENTICATED_PROXY_MODE
+  ) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["OPERATOR_API_TOKEN"],
+      message:
+        "NODE_ENV=production requires OPERATOR_API_TOKEN (min 16 characters) or explicit ALLOW_UNAUTHENTICATED_PROXY_MODE=true",
+    });
+  }
 });
 
 export interface QuorumConfig {
@@ -69,6 +96,8 @@ export interface QuorumConfig {
   relayerApiKey?: string;
   workerPollIntervalMs: number;
   workerRunOnce: boolean;
+  operatorApiToken?: string;
+  allowUnauthenticatedProxyMode: boolean;
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): QuorumConfig {
@@ -104,14 +133,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     relayerApiKey: raw.RELAYER_API_KEY,
     workerPollIntervalMs: raw.WORKER_POLL_INTERVAL_MS,
     workerRunOnce: raw.WORKER_RUN_ONCE,
+    operatorApiToken: raw.OPERATOR_API_TOKEN,
+    allowUnauthenticatedProxyMode: raw.ALLOW_UNAUTHENTICATED_PROXY_MODE,
   };
 }
 
 export function redactDatabaseUrl(url: string): string {
   try {
-    const u = new URL(url);
-    if (u.password) u.password = "***";
-    return u.toString();
+    const parsedUrl = new URL(url);
+    if (parsedUrl.password) parsedUrl.password = "***";
+    return parsedUrl.toString();
   } catch {
     return "[REDACTED_DB_URL]";
   }
@@ -134,5 +165,7 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     relayerApiKeyConfigured: Boolean(config.relayerApiKey),
     workerPollIntervalMs: config.workerPollIntervalMs,
     workerRunOnce: config.workerRunOnce,
+    operatorAuthConfigured: Boolean(config.operatorApiToken),
+    allowUnauthenticatedProxyMode: config.allowUnauthenticatedProxyMode,
   };
 }

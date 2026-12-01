@@ -23,6 +23,12 @@ export class ValidationError extends QuorumError {
   }
 }
 
+export class UnauthorizedError extends QuorumError {
+  constructor(message = "Unauthorized", details?: Record<string, unknown>) {
+    super("UNAUTHORIZED", message, 401, details);
+  }
+}
+
 export class AuthorizationIntegrityError extends QuorumError {
   constructor(message: string, details?: Record<string, unknown>) {
     super("AUTHORIZATION_INTEGRITY_ERROR", message, 422, details);
