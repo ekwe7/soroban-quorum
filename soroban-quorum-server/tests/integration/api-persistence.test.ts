@@ -1596,4 +1596,103 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("validates UUID route params (400), maps duplicate frozen context inserts to 409, and returns 404 on unknown /audit", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    // 1. Malformed UUID route params return 400 VALIDATION_ERROR instead of Postgres 22P02 500
+    const badSmartAccountResponse = await application.inject({
+      method: "GET",
+      url: "/v1/smart-accounts/not-a-uuid",
+    });
+    expect(badSmartAccountResponse.statusCode).toBe(400);
+    expect(badSmartAccountResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const badSigningRequestResponse = await application.inject({
+      method: "GET",
+      url: "/v1/signing-requests/not-a-uuid",
+    });
+    expect(badSigningRequestResponse.statusCode).toBe(400);
+    expect(badSigningRequestResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const badAuditResponse = await application.inject({
+      method: "GET",
+      url: "/v1/signing-requests/not-a-uuid/audit",
+    });
+    expect(badAuditResponse.statusCode).toBe(400);
+    expect(badAuditResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const badAssembleResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests/not-a-uuid/assemble",
+      payload: {},
+    });
+    expect(badAssembleResponse.statusCode).toBe(400);
+    expect(badAssembleResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    // 2. Nonexistent UUID on /audit returns 404 NOT_FOUND
+    const missingAuditResponse = await application.inject({
+      method: "GET",
+      url: "/v1/signing-requests/00000000-0000-4000-8000-000000000000/audit",
+    });
+    expect(missingAuditResponse.statusCode).toBe(404);
+    expect(missingAuditResponse.json().error.code).toBe("NOT_FOUND");
+
+    // 3. Duplicate frozenContextHash insert on same SmartAccount returns 409 CONFLICT
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Duplicate Context Guard Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+
+    const requestPayload = {
+      smartAccountId: registeredSmartAccount.id,
+      title: "Idempotent Context Proposal",
+      requiredThreshold: 1,
+      contextRuleIds: [0],
+      simulatedTransactionXdr,
+      participants: [
+        {
+          signerType: "ED25519_EXTERNAL",
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: ed25519PublicKeyHex,
+          label: "Signer One",
+        },
+      ],
+    };
+
+    const firstCreateResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: requestPayload,
+    });
+    expect(firstCreateResponse.statusCode).toBe(201);
+    const createdRequest = firstCreateResponse.json();
+
+    const duplicateCreateResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: requestPayload,
+    });
+    expect(duplicateCreateResponse.statusCode).toBe(409);
+    expect(duplicateCreateResponse.json().error.code).toBe("CONFLICT");
+
+    // 4. Existing request /audit returns 200 with events and valid chainIntegrity
+    const existingAuditResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}/audit`,
+    });
+    expect(existingAuditResponse.statusCode).toBe(200);
+    expect(existingAuditResponse.json().chainIntegrity).toEqual({ valid: true });
+    expect(existingAuditResponse.json().events.length).toBeGreaterThanOrEqual(1);
+
+    await application.close();
+  });
 });
