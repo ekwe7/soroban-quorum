@@ -2284,4 +2284,280 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("cancels OPEN and READY signing requests, closes active sessions, enforces 400/401/404/409 guards, and logs audit events", async () => {
+    const rpcClient = createRpcHarness();
+    const configuredOperatorToken = "operator-cancel-secret-token-2026";
+    const authenticatedConfig = {
+      ...cfg,
+      operatorApiToken: configuredOperatorToken,
+    };
+    const application = await buildApp({
+      config: authenticatedConfig,
+      db: conn.db,
+      rpcClient,
+    });
+    const operatorHeaders = {
+      authorization: `Bearer ${configuredOperatorToken}`,
+      "x-quorum-actor": "treasury-canceller",
+    };
+
+    // 1. Auth (401), bad UUID (400), bad reason (400), and unknown UUID (404) checks
+    const unauthenticatedCancelResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/cancel`,
+      payload: { reason: "Unauthorized attempt" },
+    });
+    expect(unauthenticatedCancelResponse.statusCode).toBe(401);
+    expect(unauthenticatedCancelResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    const invalidUuidCancelResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests/not-a-uuid/cancel",
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(invalidUuidCancelResponse.statusCode).toBe(400);
+    expect(invalidUuidCancelResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const blankReasonCancelResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/cancel`,
+      headers: operatorHeaders,
+      payload: { reason: "   " },
+    });
+    expect(blankReasonCancelResponse.statusCode).toBe(400);
+    expect(blankReasonCancelResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const unknownRequestCancelResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests/00000000-0000-4000-8000-000000000000/cancel",
+      headers: operatorHeaders,
+      payload: { reason: "Missing request" },
+    });
+    expect(unknownRequestCancelResponse.statusCode).toBe(404);
+    expect(unknownRequestCancelResponse.json().error.code).toBe("NOT_FOUND");
+
+    // Register smart account and create two signing requests (one cancelled from OPEN, one from READY)
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: operatorHeaders,
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Cancellation Lifecycle Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const feePayerKeypair = Keypair.random();
+
+    const openRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      headers: operatorHeaders,
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Mistaken Open Proposal",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(openRequestResponse.statusCode).toBe(201);
+    const openRequest = openRequestResponse.json();
+
+    const siblingSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/sessions`,
+      headers: operatorHeaders,
+      payload: { createdBy: "second-cosigner" },
+    });
+    expect(siblingSessionResponse.statusCode).toBe(201);
+
+    // 2. Cancel OPEN request with reason -> 200 CANCELLED and all ACTIVE sessions CLOSED
+    const cancelOpenResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/cancel`,
+      headers: operatorHeaders,
+      payload: { reason: "Incorrect transfer amount" },
+    });
+    expect(cancelOpenResponse.statusCode).toBe(200);
+    const cancelledOpenDetail = cancelOpenResponse.json();
+    expect(cancelledOpenDetail.status).toBe("CANCELLED");
+    expect(cancelledOpenDetail.sessions).toHaveLength(2);
+    expect(
+      cancelledOpenDetail.sessions.every(
+        (sessionRecord: { status: string; closedAt: string | null }) =>
+          sessionRecord.status === "CLOSED" && sessionRecord.closedAt !== null,
+      ),
+    ).toBe(true);
+
+    // 3. Follow-up lifecycle mutations on CANCELLED request all return 409 CONFLICT
+    const openAuthorizationDigest = Buffer.from(openRequest.entries[0].authDigestHex, "hex");
+    const openSignatureHex = Buffer.from(ed25519Keypair.sign(openAuthorizationDigest)).toString(
+      "hex",
+    );
+
+    const postCancelSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        expectedFrozenContextHash: openRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: openSignatureHex,
+      },
+    });
+    expect(postCancelSignatureResponse.statusCode).toBe(409);
+    expect(postCancelSignatureResponse.json().error.code).toBe("CONFLICT");
+
+    const postCancelSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/sessions`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(postCancelSessionResponse.statusCode).toBe(409);
+
+    const postCancelAssembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/assemble`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(postCancelAssembleResponse.statusCode).toBe(409);
+
+    const postCancelResimulateResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/resimulate`,
+      headers: operatorHeaders,
+      payload: { feePayerAddress: feePayerKeypair.publicKey() },
+    });
+    expect(postCancelResimulateResponse.statusCode).toBe(409);
+
+    const postCancelSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/submit`,
+      headers: operatorHeaders,
+      payload: { channel: "RPC", signedTransactionXdr: "AAAA" },
+    });
+    expect(postCancelSubmitResponse.statusCode).toBe(409);
+
+    const secondCancelResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/cancel`,
+      headers: operatorHeaders,
+    });
+    expect(secondCancelResponse.statusCode).toBe(409);
+    expect(secondCancelResponse.json().error.code).toBe("CONFLICT");
+
+    // 4. Cancel READY request with omitted body -> 200 CANCELLED
+    const readyRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      headers: operatorHeaders,
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Superseded Ready Proposal",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_600, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(readyRequestResponse.statusCode).toBe(201);
+    const readyRequest = readyRequestResponse.json();
+
+    const readyDigest = Buffer.from(readyRequest.entries[0].authDigestHex, "hex");
+    const readySignatureHex = Buffer.from(ed25519Keypair.sign(readyDigest)).toString("hex");
+    const readySignResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: readyRequest.sessions[0].id,
+        expectedFrozenContextHash: readyRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: readySignatureHex,
+      },
+    });
+    expect(readySignResponse.statusCode).toBe(200);
+    expect(readySignResponse.json().status).toBe("READY");
+
+    const cancelReadyResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/cancel`,
+      headers: operatorHeaders,
+    });
+    expect(cancelReadyResponse.statusCode).toBe(200);
+    expect(cancelReadyResponse.json().status).toBe("CANCELLED");
+    expect(cancelReadyResponse.json().sessions[0].status).toBe("CLOSED");
+
+    // 5. Non-cancellable terminal/in-flight statuses reject with 409 CONFLICT
+    for (const nonCancellableStatus of [
+      "SUBMITTED",
+      "EXECUTED",
+      "EXPIRED",
+      "FAILED",
+      "INVALIDATED",
+    ] as const) {
+      await conn.db
+        .update(signingRequests)
+        .set({ status: nonCancellableStatus, updatedAt: new Date() })
+        .where(eq(signingRequests.id, readyRequest.id));
+
+      const blockedCancelResponse = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${readyRequest.id}/cancel`,
+        headers: operatorHeaders,
+        payload: {},
+      });
+      expect(blockedCancelResponse.statusCode).toBe(409);
+      expect(blockedCancelResponse.json().error.code).toBe("CONFLICT");
+    }
+
+    // 6. Verify SIGNING_REQUEST_CANCELLED audit events and full chain integrity
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const cancelledOpenAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === openRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_CANCELLED",
+    );
+    const cancelledReadyAudit = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === readyRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_CANCELLED",
+    );
+    expect(cancelledOpenAudit?.actor).toBe("treasury-canceller");
+    expect(cancelledOpenAudit?.payload).toEqual({
+      previousStatus: "OPEN",
+      reason: "Incorrect transfer amount",
+    });
+    expect(cancelledReadyAudit?.actor).toBe("treasury-canceller");
+    expect(cancelledReadyAudit?.payload).toEqual({
+      previousStatus: "READY",
+      reason: null,
+    });
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

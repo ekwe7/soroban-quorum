@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
 import {
   assembleRequestSchema,
+  cancelSigningRequestSchema,
   createSigningRequestSchema,
   createSigningSessionSchema,
   parseUuidRouteParam,
@@ -127,6 +128,24 @@ export function createSigningRequestRoutes(
           });
         }
         return service.submitTransaction(signingRequestId, parsedPayload.data);
+      },
+    );
+
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/cancel",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const signingRequestId = parseUuidRouteParam(request.params);
+        const parsedPayload = cancelSigningRequestSchema.safeParse(request.body ?? {});
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid cancel payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.cancelSigningRequest(signingRequestId, {
+          reason: parsedPayload.data.reason,
+          actor: request.operatorActor,
+        });
       },
     );
 
