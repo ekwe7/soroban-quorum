@@ -362,95 +362,104 @@ export class CoSigningService {
     const initialSessionId = crypto.randomUUID();
     const now = new Date();
 
-    await this.db.transaction(async (tx) => {
-      await tx.insert(signingRequests).values({
-        id: requestId,
-        smartAccountId: account.id,
-        title: input.title,
-        description: input.description ?? null,
-        status: "OPEN",
-        requiredThreshold: input.requiredThreshold,
-        minExpirationLedger,
-        hostFunctionXdr,
-        invocationSummary,
-        isWalletMutation: walletMutations.length > 0,
-        walletMutationFunctions: walletMutations,
-        frozenContextJson: frozenContext,
-        frozenContextHash,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      for (const entry of normalizedEntries) {
-        await tx.insert(authorizationEntries).values({
-          id: crypto.randomUUID(),
-          signingRequestId: requestId,
-          entryIndex: entry.entryIndex,
-          entryRole: entry.entryRole,
-          contractId: entry.contractId,
-          nonce: entry.nonce,
-          signatureExpirationLedger: entry.signatureExpirationLedger,
-          contextRuleIds: entry.contextRuleIds,
-          signaturePayloadHex: entry.signaturePayloadHex,
-          authDigestHex: entry.authDigestHex,
-          rootInvocationXdr: entry.rootInvocationXdr,
-          unsignedEntryXdr: entry.unsignedEntryXdr,
-          createdAt: now,
-        });
-      }
-
-      const seenFp = new Set<string>();
-      for (const p of input.participants) {
-        const fp = signerFingerprint(p);
-        if (seenFp.has(fp)) {
-          throw new ValidationError(`Duplicate participant signer: ${fp}`);
-        }
-        seenFp.add(fp);
-        await tx.insert(signingParticipants).values({
-          id: crypto.randomUUID(),
-          signingRequestId: requestId,
-          signerType: p.signerType,
-          signerFingerprint: fp,
-          verifierAddress: p.signerType === "DELEGATED_G" ? null : p.verifierAddress,
-          publicKeyHex:
-            p.signerType === "DELEGATED_G"
-              ? null
-              : p.signerType === "WEBAUTHN_EXTERNAL"
-                ? normalizeWebAuthnPublicKeyHex(p.publicKeyHex)
-                : p.publicKeyHex.toLowerCase(),
-          accountAddress: p.signerType === "DELEGATED_G" ? p.accountAddress : null,
-          label: p.label ?? null,
-          createdAt: now,
-        });
-      }
-
-      await tx.insert(signingSessions).values({
-        id: initialSessionId,
-        signingRequestId: requestId,
-        status: "ACTIVE",
-        createdBy: input.actor ?? "initiator",
-        lastAssembledAuthXdrs: null,
-        createdAt: now,
-        updatedAt: now,
-        closedAt: null,
-      });
-
-      await appendAuditEvent(tx, {
-        entityType: "SIGNING_REQUEST",
-        entityId: requestId,
-        eventType: "SIGNING_REQUEST_CREATED",
-        actor: input.actor ?? "initiator",
-        payload: {
+    await this.db
+      .transaction(async (tx) => {
+        await tx.insert(signingRequests).values({
+          id: requestId,
           smartAccountId: account.id,
-          smartAccountContractId: account.contractId,
-          frozenContextHash,
+          title: input.title,
+          description: input.description ?? null,
+          status: "OPEN",
           requiredThreshold: input.requiredThreshold,
           minExpirationLedger,
-          entryCount: normalizedEntries.length,
-          walletMutations,
-        },
+          hostFunctionXdr,
+          invocationSummary,
+          isWalletMutation: walletMutations.length > 0,
+          walletMutationFunctions: walletMutations,
+          frozenContextJson: frozenContext,
+          frozenContextHash,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        for (const entry of normalizedEntries) {
+          await tx.insert(authorizationEntries).values({
+            id: crypto.randomUUID(),
+            signingRequestId: requestId,
+            entryIndex: entry.entryIndex,
+            entryRole: entry.entryRole,
+            contractId: entry.contractId,
+            nonce: entry.nonce,
+            signatureExpirationLedger: entry.signatureExpirationLedger,
+            contextRuleIds: entry.contextRuleIds,
+            signaturePayloadHex: entry.signaturePayloadHex,
+            authDigestHex: entry.authDigestHex,
+            rootInvocationXdr: entry.rootInvocationXdr,
+            unsignedEntryXdr: entry.unsignedEntryXdr,
+            createdAt: now,
+          });
+        }
+
+        const seenFp = new Set<string>();
+        for (const p of input.participants) {
+          const fp = signerFingerprint(p);
+          if (seenFp.has(fp)) {
+            throw new ValidationError(`Duplicate participant signer: ${fp}`);
+          }
+          seenFp.add(fp);
+          await tx.insert(signingParticipants).values({
+            id: crypto.randomUUID(),
+            signingRequestId: requestId,
+            signerType: p.signerType,
+            signerFingerprint: fp,
+            verifierAddress: p.signerType === "DELEGATED_G" ? null : p.verifierAddress,
+            publicKeyHex:
+              p.signerType === "DELEGATED_G"
+                ? null
+                : p.signerType === "WEBAUTHN_EXTERNAL"
+                  ? normalizeWebAuthnPublicKeyHex(p.publicKeyHex)
+                  : p.publicKeyHex.toLowerCase(),
+            accountAddress: p.signerType === "DELEGATED_G" ? p.accountAddress : null,
+            label: p.label ?? null,
+            createdAt: now,
+          });
+        }
+
+        await tx.insert(signingSessions).values({
+          id: initialSessionId,
+          signingRequestId: requestId,
+          status: "ACTIVE",
+          createdBy: input.actor ?? "initiator",
+          lastAssembledAuthXdrs: null,
+          createdAt: now,
+          updatedAt: now,
+          closedAt: null,
+        });
+
+        await appendAuditEvent(tx, {
+          entityType: "SIGNING_REQUEST",
+          entityId: requestId,
+          eventType: "SIGNING_REQUEST_CREATED",
+          actor: input.actor ?? "initiator",
+          payload: {
+            smartAccountId: account.id,
+            smartAccountContractId: account.contractId,
+            frozenContextHash,
+            requiredThreshold: input.requiredThreshold,
+            minExpirationLedger,
+            entryCount: normalizedEntries.length,
+            walletMutations,
+          },
+        });
+      })
+      .catch((databaseError: unknown) => {
+        if (isPostgresUniqueViolation(databaseError)) {
+          throw new ConflictError(
+            "A signing request with this exact frozen authorization context already exists on this SmartAccount",
+          );
+        }
+        throw databaseError;
       });
-    });
 
     return this.getSigningRequest(requestId);
   }
@@ -1759,6 +1768,15 @@ export class CoSigningService {
   }
 
   async getAuditTrail(signingRequestId: string) {
+    const [existingSigningRequest] = await this.db
+      .select({ id: signingRequests.id })
+      .from(signingRequests)
+      .where(eq(signingRequests.id, signingRequestId))
+      .limit(1);
+    if (!existingSigningRequest) {
+      throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+    }
+
     const allEvents = await this.db
       .select()
       .from(auditEvents)
@@ -1786,6 +1804,21 @@ export class CoSigningService {
       events: requestEvents,
     };
   }
+}
+
+/**
+ * Detects a PostgreSQL unique-constraint violation (SQLSTATE 23505), checking the thrown error
+ * and its nested Drizzle `cause` chain.
+ */
+function isPostgresUniqueViolation(databaseError: unknown): boolean {
+  let currentError: unknown = databaseError;
+  for (let causeDepth = 0; causeDepth < 5 && currentError; causeDepth += 1) {
+    if ((currentError as { code?: unknown }).code === "23505") {
+      return true;
+    }
+    currentError = (currentError as { cause?: unknown }).cause;
+  }
+  return false;
 }
 
 function mapSmartAccount(row: typeof smartAccounts.$inferSelect): SmartAccountDto {

@@ -1,4 +1,22 @@
 import { z } from "zod";
+import { ValidationError } from "./errors.js";
+
+export const uuidParamSchema = z.object({
+  id: z.string().uuid("Route parameter id must be a valid UUID"),
+});
+
+/**
+ * Validates and extracts a UUID `:id` route parameter, throwing 400 ValidationError on malformed IDs.
+ */
+export function parseUuidRouteParam(rawParams: unknown): string {
+  const parsedParams = uuidParamSchema.safeParse(rawParams);
+  if (!parsedParams.success) {
+    throw new ValidationError("Invalid UUID route parameter", {
+      issues: parsedParams.error.issues,
+    });
+  }
+  return parsedParams.data.id;
+}
 
 const contractIdSchema = z
   .string()

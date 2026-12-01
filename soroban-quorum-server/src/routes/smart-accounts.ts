@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
-import { registerSmartAccountSchema } from "../shared/schemas.js";
+import { parseUuidRouteParam, registerSmartAccountSchema } from "../shared/schemas.js";
 import type { CoSigningService } from "../services/co-signing-service.js";
 
 export function createSmartAccountRoutes(
@@ -32,7 +32,8 @@ export function createSmartAccountRoutes(
     }));
 
     fastifyInstance.get<{ Params: { id: string } }>("/v1/smart-accounts/:id", async (request) => {
-      return service.getSmartAccount(request.params.id);
+      const smartAccountId = parseUuidRouteParam(request.params);
+      return service.getSmartAccount(smartAccountId);
     });
   };
 }
