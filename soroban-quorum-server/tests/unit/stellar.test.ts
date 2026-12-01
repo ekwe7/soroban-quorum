@@ -15,10 +15,13 @@ import {
   computeEntryAuthDigest,
   computeFrozenContextHash,
   extractFromSimulatedTransaction,
+  extractWebAuthnCredentialIdBase64Url,
   inspectWalletMutations,
   normalizeP256SignatureToLowS,
+  normalizeWebAuthnPublicKeyHex,
   parseAuthEntryXdr,
   signDelegatedAuthEntryWithKeypair,
+  signerFingerprint,
   signerToScVal,
   toBase64Url,
   verifyDelegatedAuthEntry,
@@ -356,5 +359,82 @@ describe("@soroban-quorum/stellar", () => {
     const ctxMutatedExp = structuredClone(ctx1);
     ctxMutatedExp.entries[0].signatureExpirationLedger = 12001;
     expect(computeFrozenContextHash(ctxMutatedExp)).not.toBe(hashA);
+  });
+
+  it("preserves WebAuthn credentialId bytes during normalization, keeps fingerprint canonical, and verifies using first 65 bytes", () => {
+    const authEntry = makeSampleAuthEntry("333", 11000);
+    const { authDigest } = computeEntryAuthDigest(
+      Networks.TESTNET,
+      authEntry,
+      11000,
+      [0],
+      "preimage-v1",
+    );
+
+    const { publicKey, privateKey } = crypto.generateKeyPairSync("ec", {
+      namedCurve: "prime256v1",
+    });
+    const spkiKeyBuffer = publicKey.export({ format: "der", type: "spki" });
+    const uncompressedPublicKey65 = spkiKeyBuffer.subarray(spkiKeyBuffer.length - 65);
+    const publicKey65Hex = uncompressedPublicKey65.toString("hex");
+    const credentialIdBytes = Buffer.from("webauthn-credential-identifier-bytes", "utf8");
+    const combinedPublicKeyAndCredentialHex =
+      publicKey65Hex + credentialIdBytes.toString("hex");
+
+    expect(normalizeWebAuthnPublicKeyHex(`  ${combinedPublicKeyAndCredentialHex.toUpperCase()}  `)).toBe(
+      combinedPublicKeyAndCredentialHex,
+    );
+    expect(() => normalizeWebAuthnPublicKeyHex("abcd")).toThrow(/65-byte uncompressed P-256/);
+    expect(() => normalizeWebAuthnPublicKeyHex(`02${"aa".repeat(64)}`)).toThrow(
+      /65-byte uncompressed P-256/,
+    );
+
+    expect(extractWebAuthnCredentialIdBase64Url(publicKey65Hex)).toBeNull();
+    expect(extractWebAuthnCredentialIdBase64Url(combinedPublicKeyAndCredentialHex)).toBe(
+      credentialIdBytes.toString("base64url"),
+    );
+
+    const fingerprintFrom65 = signerFingerprint({
+      signerType: "WEBAUTHN_EXTERNAL",
+      verifierAddress: VERIFIER_ADDR,
+      publicKeyHex: publicKey65Hex,
+    });
+    const fingerprintFromCombined = signerFingerprint({
+      signerType: "WEBAUTHN_EXTERNAL",
+      verifierAddress: VERIFIER_ADDR,
+      publicKeyHex: combinedPublicKeyAndCredentialHex.toUpperCase(),
+    });
+    expect(fingerprintFromCombined).toBe(fingerprintFrom65);
+
+    const rpIdHash = crypto.createHash("sha256").update("localhost").digest();
+    const authenticatorData = Buffer.concat([rpIdHash, Buffer.from([0x05]), Buffer.alloc(4)]);
+    const clientData = Buffer.from(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: toBase64Url(authDigest),
+        origin: "http://localhost:5173",
+      }),
+      "utf8",
+    );
+    const clientDataHash = crypto.createHash("sha256").update(clientData).digest();
+    const derSignature = crypto.sign(
+      "sha256",
+      Buffer.concat([authenticatorData, clientDataHash]),
+      privateKey,
+    );
+    const lowSSignature = normalizeP256SignatureToLowS(derSignature);
+
+    const verifiedResult = verifyWebAuthnSignature({
+      publicKeyHex: combinedPublicKeyAndCredentialHex,
+      authDigest,
+      authenticatorDataBase64Url: authenticatorData.toString("base64url"),
+      clientDataJsonBase64Url: clientData.toString("base64url"),
+      signatureBase64Url: lowSSignature.toString("base64url"),
+      policy: {
+        expectedRpId: "localhost",
+        allowedOrigins: ["http://localhost:5173"],
+      },
+    });
+    expect(verifiedResult.canonicalPublicKeyHex).toBe(publicKey65Hex);
   });
 });

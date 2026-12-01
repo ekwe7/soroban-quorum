@@ -1462,4 +1462,138 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("preserves full WebAuthn publicKeyHex with trailing credentialId in Postgres and exposes credentialIdBase64Url on GET", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "WebAuthn Credential Preservation Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const plainEcPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const plainSpki = plainEcPair.publicKey.export({ format: "der", type: "spki" });
+    const plainWebAuthnPublicKeyHex = plainSpki.subarray(plainSpki.length - 65).toString("hex");
+
+    const credentialEcPair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const credentialSpki = credentialEcPair.publicKey.export({ format: "der", type: "spki" });
+    const credentialKey65Hex = credentialSpki.subarray(credentialSpki.length - 65).toString("hex");
+    const trailingCredentialIdBytes = Buffer.from("passkey-credential-id-01", "utf8");
+    const expectedCredentialIdBase64Url = trailingCredentialIdBytes.toString("base64url");
+    const fullCredentialWebAuthnPublicKeyHex =
+      credentialKey65Hex + trailingCredentialIdBytes.toString("hex");
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Preserve WebAuthn CredentialId",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "WEBAUTHN_EXTERNAL",
+            verifierAddress: WEBAUTHN_VERIFIER_C,
+            publicKeyHex: plainWebAuthnPublicKeyHex,
+            label: "Plain 65-Byte Key",
+          },
+          {
+            signerType: "WEBAUTHN_EXTERNAL",
+            verifierAddress: WEBAUTHN_VERIFIER_C,
+            publicKeyHex: fullCredentialWebAuthnPublicKeyHex.toUpperCase(),
+            label: "Full PublicKey + CredentialId",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const plainParticipantOnCreate = createdRequest.participants.find(
+      (participantRecord: { label: string | null }) =>
+        participantRecord.label === "Plain 65-Byte Key",
+    );
+    const credentialParticipantOnCreate = createdRequest.participants.find(
+      (participantRecord: { label: string | null }) =>
+        participantRecord.label === "Full PublicKey + CredentialId",
+    );
+    expect(plainParticipantOnCreate?.publicKeyHex).toBe(plainWebAuthnPublicKeyHex);
+    expect(plainParticipantOnCreate?.credentialIdBase64Url).toBeNull();
+    expect(credentialParticipantOnCreate?.publicKeyHex).toBe(fullCredentialWebAuthnPublicKeyHex);
+    expect(credentialParticipantOnCreate?.credentialIdBase64Url).toBe(
+      expectedCredentialIdBase64Url,
+    );
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const rpIdHash = crypto.createHash("sha256").update("localhost").digest();
+    const authenticatorData = Buffer.concat([rpIdHash, Buffer.from([0x05]), Buffer.alloc(4)]);
+    const clientData = Buffer.from(
+      JSON.stringify({
+        type: "webauthn.get",
+        challenge: toBase64Url(authorizationDigest),
+        origin: "http://localhost:5173",
+      }),
+      "utf8",
+    );
+    const clientDataHash = crypto.createHash("sha256").update(clientData).digest();
+    const derSignature = crypto.sign(
+      "sha256",
+      Buffer.concat([authenticatorData, clientDataHash]),
+      credentialEcPair.privateKey,
+    );
+    const lowSSignature = normalizeP256SignatureToLowS(derSignature);
+
+    const signatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "WEBAUTHN_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: WEBAUTHN_VERIFIER_C,
+        publicKeyHex: fullCredentialWebAuthnPublicKeyHex,
+        authenticatorDataBase64Url: authenticatorData.toString("base64url"),
+        clientDataJsonBase64Url: clientData.toString("base64url"),
+        signatureBase64Url: lowSSignature.toString("base64url"),
+      },
+    });
+    expect(signatureResponse.statusCode).toBe(200);
+    expect(signatureResponse.json().status).toBe("READY");
+
+    const fetchedRequestResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(fetchedRequestResponse.statusCode).toBe(200);
+    const fetchedRequestDetail = fetchedRequestResponse.json();
+    const credentialParticipantOnGet = fetchedRequestDetail.participants.find(
+      (participantRecord: { label: string | null }) =>
+        participantRecord.label === "Full PublicKey + CredentialId",
+    );
+    expect(credentialParticipantOnGet?.publicKeyHex).toBe(fullCredentialWebAuthnPublicKeyHex);
+    expect(credentialParticipantOnGet?.credentialIdBase64Url).toBe(expectedCredentialIdBase64Url);
+    expect(fetchedRequestDetail.collectedSignatures[0].publicKeyHex).toBe(
+      fullCredentialWebAuthnPublicKeyHex,
+    );
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: createdRequest.sessions[0].id },
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    expect(assembleResponse.json().assembledAuthEntryXdrs).toHaveLength(1);
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });
