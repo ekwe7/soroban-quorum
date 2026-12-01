@@ -108,6 +108,7 @@ export interface SigningParticipantDto {
   signerFingerprint: string;
   verifierAddress: string | null;
   publicKeyHex: string | null;
+  credentialIdBase64Url: string | null;
   accountAddress: string | null;
   label: string | null;
 }

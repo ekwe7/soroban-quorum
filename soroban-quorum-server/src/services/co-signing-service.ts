@@ -27,6 +27,7 @@ import {
 import type {
   AuthDigestScheme,
   FrozenAuthorizationContext,
+  SigningParticipantDto,
   SigningRequestDetailDto,
   SigningRequestSummaryDto,
   SmartAccountDto,
@@ -37,10 +38,12 @@ import {
   computeEntryAuthDigest,
   computeFrozenContextHash,
   extractFromSimulatedTransaction,
+  extractWebAuthnCredentialIdBase64Url,
   fromBase64Url,
   getAuthEntryAddress,
   inspectWalletMutations,
   normalizeUnsignedAuthEntry,
+  normalizeWebAuthnPublicKeyHex,
   parseAuthEntryXdr,
   parseHostFunctionXdr,
   signerFingerprint,
@@ -49,6 +52,7 @@ import {
   verifyDelegatedAuthEntry,
   verifyEd25519ExternalSignature,
   verifyWebAuthnSignature,
+  WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH,
   withUpdatedAddressCredentials,
   writeAuthPayload,
   type ContractSigner,
@@ -412,7 +416,7 @@ export class CoSigningService {
             p.signerType === "DELEGATED_G"
               ? null
               : p.signerType === "WEBAUTHN_EXTERNAL"
-                ? p.publicKeyHex.toLowerCase().slice(0, 130)
+                ? normalizeWebAuthnPublicKeyHex(p.publicKeyHex)
                 : p.publicKeyHex.toLowerCase(),
           accountAddress: p.signerType === "DELEGATED_G" ? p.accountAddress : null,
           label: p.label ?? null,
@@ -561,15 +565,9 @@ export class CoSigningService {
         rootInvocationXdr: e.rootInvocationXdr,
         unsignedEntryXdr: e.unsignedEntryXdr,
       })),
-      participants: participants.map((p) => ({
-        id: p.id,
-        signerType: p.signerType,
-        signerFingerprint: p.signerFingerprint,
-        verifierAddress: p.verifierAddress,
-        publicKeyHex: p.publicKeyHex,
-        accountAddress: p.accountAddress,
-        label: p.label,
-      })),
+      participants: participants.map((participantRow) =>
+        this.toSigningParticipantDto(participantRow),
+      ),
       collectedSignatures: sigs.map((s) => ({
         id: s.id,
         authorizationEntryId: s.authorizationEntryId,
@@ -608,6 +606,30 @@ export class CoSigningService {
         createdAt: a.createdAt.toISOString(),
         updatedAt: a.updatedAt.toISOString(),
       })),
+    };
+  }
+
+  /**
+   * Maps a signing_participants row into the public API DTO, deriving credentialIdBase64Url
+   * when trailing WebAuthn credential identifier bytes follow the 65-byte P-256 public key.
+   */
+  private toSigningParticipantDto(
+    participantRow: typeof signingParticipants.$inferSelect,
+  ): SigningParticipantDto {
+    const credentialIdBase64Url =
+      participantRow.signerType === "WEBAUTHN_EXTERNAL"
+        ? extractWebAuthnCredentialIdBase64Url(participantRow.publicKeyHex)
+        : null;
+
+    return {
+      id: participantRow.id,
+      signerType: participantRow.signerType,
+      signerFingerprint: participantRow.signerFingerprint,
+      verifierAddress: participantRow.verifierAddress,
+      publicKeyHex: participantRow.publicKeyHex,
+      credentialIdBase64Url,
+      accountAddress: participantRow.accountAddress,
+      label: participantRow.label,
     };
   }
 
@@ -922,6 +944,12 @@ export class CoSigningService {
             },
           });
 
+          const normalizedSubmittedPublicKeyHex = normalizeWebAuthnPublicKeyHex(input.publicKeyHex);
+          const persistedWebAuthnPublicKeyHex =
+            normalizedSubmittedPublicKeyHex.length > WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH
+              ? normalizedSubmittedPublicKeyHex
+              : (participant.publicKeyHex ?? verifiedWebAuthn.canonicalPublicKeyHex);
+
           await databaseTransaction.insert(collectedSignatures).values({
             id: crypto.randomUUID(),
             authorizationEntryId: targetEntry.id,
@@ -930,7 +958,7 @@ export class CoSigningService {
             signerType: "WEBAUTHN_EXTERNAL",
             signerFingerprint: computedSignerFingerprint,
             verifierAddress: input.verifierAddress,
-            publicKeyHex: verifiedWebAuthn.canonicalPublicKeyHex,
+            publicKeyHex: persistedWebAuthnPublicKeyHex,
             accountAddress: null,
             signatureHex: verifiedWebAuthn.rawLowSSignature.toString("hex"),
             webauthnAuthDataB64u: input.authenticatorDataBase64Url,

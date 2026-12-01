@@ -340,6 +340,49 @@ export function normalizeUnsignedAuthEntry(
   };
 }
 
+export const WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH = 130;
+
+/**
+ * Normalizes a WebAuthn uncompressed P-256 public key hex string while preserving any
+ * trailing credentialId bytes (`0x04 || x || y || credentialId`).
+ */
+export function normalizeWebAuthnPublicKeyHex(publicKeyHex: string): string {
+  const normalizedHex = publicKeyHex.trim().toLowerCase();
+  if (
+    normalizedHex.length < WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH ||
+    normalizedHex.length % 2 !== 0 ||
+    !/^[0-9a-f]+$/.test(normalizedHex) ||
+    !normalizedHex.startsWith("04")
+  ) {
+    throw new ValidationError(
+      "WebAuthn publicKeyHex must be even-length hexadecimal starting with 65-byte uncompressed P-256 prefix 0x04",
+    );
+  }
+  return normalizedHex;
+}
+
+/**
+ * Extracts the optional trailing credentialId bytes from a full WebAuthn publicKeyHex
+ * descriptor as unpadded base64url for browser navigator.credentials.get allowCredentials.
+ */
+export function extractWebAuthnCredentialIdBase64Url(
+  publicKeyHex: string | null | undefined,
+): string | null {
+  if (!publicKeyHex) {
+    return null;
+  }
+  const normalizedHex = publicKeyHex.trim().toLowerCase();
+  if (
+    normalizedHex.length <= WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH ||
+    normalizedHex.length % 2 !== 0 ||
+    !/^[0-9a-f]+$/.test(normalizedHex)
+  ) {
+    return null;
+  }
+  const credentialIdHex = normalizedHex.slice(WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH);
+  return Buffer.from(credentialIdHex, "hex").toString("base64url");
+}
+
 export function signerFingerprint(input: {
   signerType: "ED25519_EXTERNAL" | "WEBAUTHN_EXTERNAL" | "DELEGATED_G";
   verifierAddress?: string | null;
@@ -350,7 +393,10 @@ export function signerFingerprint(input: {
     return `delegated:${input.accountAddress}`;
   }
   if (input.signerType === "WEBAUTHN_EXTERNAL") {
-    const canonical65 = (input.publicKeyHex ?? "").toLowerCase().slice(0, 130);
+    const canonical65 = (input.publicKeyHex ?? "")
+      .trim()
+      .toLowerCase()
+      .slice(0, WEBAUTHN_UNCOMPRESSED_PUBLIC_KEY_HEX_LENGTH);
     return `webauthn:${input.verifierAddress}:${canonical65}`;
   }
   return `ed25519:${input.verifierAddress}:${(input.publicKeyHex ?? "").toLowerCase()}`;
