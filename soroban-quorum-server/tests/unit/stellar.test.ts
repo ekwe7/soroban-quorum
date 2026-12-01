@@ -5,6 +5,7 @@ import {
   Keypair,
   Networks,
   Operation,
+  rpc,
   StrKey,
   TransactionBuilder,
   xdr,
@@ -20,9 +21,11 @@ import {
   normalizeP256SignatureToLowS,
   normalizeWebAuthnPublicKeyHex,
   parseAuthEntryXdr,
+  parseGetTransactionResponse,
   signDelegatedAuthEntryWithKeypair,
   signerFingerprint,
   signerToScVal,
+  StellarRpcClient,
   toBase64Url,
   verifyDelegatedAuthEntry,
   verifyEd25519ExternalSignature,
@@ -436,5 +439,48 @@ describe("@soroban-quorum/stellar", () => {
       },
     });
     expect(verifiedResult.canonicalPublicKeyHex).toBe(publicKey65Hex);
+  });
+
+  it("maps Soroban RPC getTransaction responses across SUCCESS, FAILED, and NOT_FOUND", async () => {
+    const rpcClient = new StellarRpcClient(
+      "https://soroban-testnet.stellar.org",
+      Networks.TESTNET,
+    );
+    const stubbedServer = rpcClient.server as unknown as {
+      getTransaction: (hash: string) => Promise<rpc.Api.GetTransactionResponse>;
+    };
+
+    const successOutcome = parseGetTransactionResponse({
+      status: rpc.Api.GetTransactionStatus.SUCCESS,
+      ledger: 501234,
+    } as rpc.Api.GetTransactionResponse);
+    expect(successOutcome).toEqual({
+      status: "SUCCESS",
+      ledgerNumber: 501234,
+    });
+
+    stubbedServer.getTransaction = async () =>
+      ({
+        status: rpc.Api.GetTransactionStatus.FAILED,
+        ledger: 501235,
+      }) as rpc.Api.GetTransactionResponse;
+
+    const failedOutcome = await rpcClient.getTransactionOutcome("a".repeat(64));
+    expect(failedOutcome).toEqual({
+      status: "FAILED",
+      ledgerNumber: 501235,
+      errorMessage: "Transaction execution FAILED on-chain",
+    });
+
+    stubbedServer.getTransaction = async () =>
+      ({
+        status: rpc.Api.GetTransactionStatus.NOT_FOUND,
+      }) as rpc.Api.GetTransactionResponse;
+
+    const pendingOutcome = await rpcClient.getTransactionOutcome("b".repeat(64));
+    expect(pendingOutcome).toEqual({
+      status: "NOT_FOUND",
+      ledgerNumber: null,
+    });
   });
 });

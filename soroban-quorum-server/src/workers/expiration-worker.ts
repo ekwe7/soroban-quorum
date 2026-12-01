@@ -1,18 +1,229 @@
-import { and, eq, inArray, lte } from "drizzle-orm";
+import { and, desc, eq, inArray, lte } from "drizzle-orm";
 import type pino from "pino";
 import {
   appendAuditEvent,
   signingRequests,
   signingSessions,
   smartAccounts,
+  transactionAttempts,
   type QuorumDb,
 } from "../database/index.js";
-import type { StellarRpcClient } from "../integrations/stellar/index.js";
+import type { StellarRpcClient, TransactionLookupOutcome } from "../integrations/stellar/index.js";
 
 export interface WorkerTickResult {
   latestLedger: number;
   expiredRequestIds: string[];
   invalidatedRequestIds: string[];
+  reconciledExecutedRequestIds: string[];
+  reconciledFailedRequestIds: string[];
+}
+
+interface ResolvedAttemptTransition {
+  attemptStatus: "SUCCESS" | "FAILED";
+  requestStatus: "EXECUTED" | "FAILED";
+  ledgerNumber: number | null;
+  errorMessage: string | null;
+}
+
+/**
+ * Resolves whether a polled transaction outcome triggers a terminal database transition,
+ * or returns null if the transaction is still pending prior to minExpirationLedger.
+ */
+function resolveAttemptTransition(params: {
+  lookupOutcome: TransactionLookupOutcome;
+  transactionHash: string;
+  latestLedger: number;
+  minExpirationLedger: number;
+}): ResolvedAttemptTransition | null {
+  if (params.lookupOutcome.status === "SUCCESS") {
+    return {
+      attemptStatus: "SUCCESS",
+      requestStatus: "EXECUTED",
+      ledgerNumber: params.lookupOutcome.ledgerNumber,
+      errorMessage: null,
+    };
+  }
+
+  if (params.lookupOutcome.status === "FAILED") {
+    return {
+      attemptStatus: "FAILED",
+      requestStatus: "FAILED",
+      ledgerNumber: params.lookupOutcome.ledgerNumber,
+      errorMessage: params.lookupOutcome.errorMessage ?? "Transaction execution FAILED on-chain",
+    };
+  }
+
+  if (params.latestLedger < params.minExpirationLedger) {
+    return null;
+  }
+
+  return {
+    attemptStatus: "FAILED",
+    requestStatus: "FAILED",
+    ledgerNumber: null,
+    errorMessage: `Submitted transaction ${params.transactionHash} not found on-chain at ledger ${params.latestLedger} (authorization expired at ledger ${params.minExpirationLedger})`,
+  };
+}
+
+/**
+ * Polls SUBMITTED signing requests with non-null txHash values outside database locks and
+ * commits terminal EXECUTED or FAILED outcomes under FOR UPDATE idempotency guards.
+ */
+async function reconcileSubmittedRequests(params: {
+  db: QuorumDb;
+  rpcClient: StellarRpcClient;
+  latestLedger: number;
+  logger?: pino.Logger;
+}): Promise<{
+  reconciledExecutedRequestIds: string[];
+  reconciledFailedRequestIds: string[];
+}> {
+  const reconciledExecutedRequestIds: string[] = [];
+  const reconciledFailedRequestIds: string[] = [];
+
+  const submittedRequests = await params.db
+    .select()
+    .from(signingRequests)
+    .where(eq(signingRequests.status, "SUBMITTED"));
+
+  for (const submittedRequest of submittedRequests) {
+    const [latestAttempt] = await params.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, submittedRequest.id))
+      .orderBy(desc(transactionAttempts.createdAt))
+      .limit(1);
+
+    const trimmedTxHash = latestAttempt?.txHash?.trim() ?? "";
+    if (
+      !latestAttempt ||
+      (latestAttempt.status !== "SUBMITTED" && latestAttempt.status !== "TIMEOUT") ||
+      trimmedTxHash.length === 0
+    ) {
+      continue;
+    }
+
+    let lookupOutcome: TransactionLookupOutcome;
+    try {
+      lookupOutcome = await params.rpcClient.getTransactionOutcome(trimmedTxHash);
+    } catch (lookupError) {
+      params.logger?.warn(
+        {
+          signingRequestId: submittedRequest.id,
+          attemptId: latestAttempt.id,
+          txHash: trimmedTxHash,
+          error: lookupError instanceof Error ? lookupError.message : String(lookupError),
+        },
+        "Failed to poll submitted transaction outcome",
+      );
+      continue;
+    }
+
+    const resolvedTransition = resolveAttemptTransition({
+      lookupOutcome,
+      transactionHash: trimmedTxHash,
+      latestLedger: params.latestLedger,
+      minExpirationLedger: submittedRequest.minExpirationLedger,
+    });
+    if (!resolvedTransition) {
+      continue;
+    }
+
+    const didReconcile = await params.db.transaction(async (databaseTransaction) => {
+      const [lockedRequest] = await databaseTransaction
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, submittedRequest.id))
+        .for("update")
+        .limit(1);
+
+      if (!lockedRequest || lockedRequest.status !== "SUBMITTED") {
+        return false;
+      }
+
+      const reconciliationTimestamp = new Date();
+      await databaseTransaction
+        .update(transactionAttempts)
+        .set({
+          status: resolvedTransition.attemptStatus,
+          ledgerNumber: resolvedTransition.ledgerNumber,
+          errorMessage: resolvedTransition.errorMessage,
+          updatedAt: reconciliationTimestamp,
+        })
+        .where(eq(transactionAttempts.id, latestAttempt.id));
+
+      await databaseTransaction
+        .update(signingRequests)
+        .set({
+          status: resolvedTransition.requestStatus,
+          updatedAt: reconciliationTimestamp,
+        })
+        .where(eq(signingRequests.id, submittedRequest.id));
+
+      if (resolvedTransition.requestStatus === "EXECUTED") {
+        if (latestAttempt.sessionId) {
+          await databaseTransaction
+            .update(signingSessions)
+            .set({
+              status: "COMPLETED",
+              closedAt: reconciliationTimestamp,
+              updatedAt: reconciliationTimestamp,
+            })
+            .where(
+              and(
+                eq(signingSessions.id, latestAttempt.sessionId),
+                eq(signingSessions.status, "ACTIVE"),
+              ),
+            );
+        }
+
+        await databaseTransaction
+          .update(signingSessions)
+          .set({
+            status: "CLOSED",
+            closedAt: reconciliationTimestamp,
+            updatedAt: reconciliationTimestamp,
+          })
+          .where(
+            and(
+              eq(signingSessions.signingRequestId, submittedRequest.id),
+              eq(signingSessions.status, "ACTIVE"),
+            ),
+          );
+      }
+
+      await appendAuditEvent(databaseTransaction, {
+        entityType: "SIGNING_REQUEST",
+        entityId: submittedRequest.id,
+        eventType:
+          resolvedTransition.requestStatus === "EXECUTED"
+            ? "SIGNING_REQUEST_RECONCILED_EXECUTED"
+            : "SIGNING_REQUEST_RECONCILED_FAILED",
+        actor: "worker",
+        payload: {
+          attemptId: latestAttempt.id,
+          txHash: trimmedTxHash,
+          submissionChannel: latestAttempt.submissionChannel,
+          previousAttemptStatus: latestAttempt.status,
+          ledgerNumber: resolvedTransition.ledgerNumber,
+          errorMessage: resolvedTransition.errorMessage,
+          latestLedger: params.latestLedger,
+        },
+      });
+
+      return true;
+    });
+
+    if (didReconcile) {
+      if (resolvedTransition.requestStatus === "EXECUTED") {
+        reconciledExecutedRequestIds.push(submittedRequest.id);
+      } else {
+        reconciledFailedRequestIds.push(submittedRequest.id);
+      }
+    }
+  }
+
+  return { reconciledExecutedRequestIds, reconciledFailedRequestIds };
 }
 
 export async function runWorkerTick(deps: {
@@ -154,5 +365,19 @@ export async function runWorkerTick(deps: {
     }
   }
 
-  return { latestLedger, expiredRequestIds, invalidatedRequestIds };
+  const { reconciledExecutedRequestIds, reconciledFailedRequestIds } =
+    await reconcileSubmittedRequests({
+      db: deps.db,
+      rpcClient: deps.rpcClient,
+      latestLedger,
+      logger: deps.logger,
+    });
+
+  return {
+    latestLedger,
+    expiredRequestIds,
+    invalidatedRequestIds,
+    reconciledExecutedRequestIds,
+    reconciledFailedRequestIds,
+  };
 }
