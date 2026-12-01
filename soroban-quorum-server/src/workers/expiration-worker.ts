@@ -9,6 +9,7 @@ import {
   type QuorumDb,
 } from "../database/index.js";
 import type { StellarRpcClient, TransactionLookupOutcome } from "../integrations/stellar/index.js";
+import type { AuthDigestScheme } from "../shared/types.js";
 
 export interface WorkerTickResult {
   latestLedger: number;
@@ -16,6 +17,111 @@ export interface WorkerTickResult {
   invalidatedRequestIds: string[];
   reconciledExecutedRequestIds: string[];
   reconciledFailedRequestIds: string[];
+}
+
+export type WasmDriftInvalidationReason =
+  | "KNOWN_SCHEME_CHANGE"
+  | "UNKNOWN_WASM_UPGRADE"
+  | "SCHEME_OVERRIDE_RECONFIRM_REQUIRED";
+
+export interface AccountWasmDriftEvaluation {
+  shouldUpdateAccount: boolean;
+  isInitialWasmBaseline: boolean;
+  wasmHashChanged: boolean;
+  knownSchemeChanged: boolean;
+  upgradedToUnknownWasm: boolean;
+  overrideRequiresReconfirmation: boolean;
+  shouldInvalidateOpenRequests: boolean;
+  invalidationReason: WasmDriftInvalidationReason | null;
+  nextAuthDigestScheme: AuthDigestScheme;
+}
+
+/**
+ * Evaluates live contract WASM inspection results against stored SmartAccount metadata.
+ * Hydrates null initial baselines safely without spurious invalidation on override accounts,
+ * while conservatively invalidating open/ready requests on unknown WASM upgrades,
+ * known digest scheme changes, or any WASM upgrade while schemeOverride is enabled.
+ */
+export function evaluateAccountWasmDrift(
+  accountRow: Pick<
+    typeof smartAccounts.$inferSelect,
+    "currentWasmHash" | "authDigestScheme" | "schemeOverride"
+  >,
+  liveInspection: {
+    wasmHashHex: string | null;
+    inferredScheme: AuthDigestScheme | null;
+  },
+): AccountWasmDriftEvaluation {
+  if (!liveInspection.wasmHashHex || liveInspection.wasmHashHex === accountRow.currentWasmHash) {
+    return {
+      shouldUpdateAccount: false,
+      isInitialWasmBaseline: false,
+      wasmHashChanged: false,
+      knownSchemeChanged: false,
+      upgradedToUnknownWasm: false,
+      overrideRequiresReconfirmation: false,
+      shouldInvalidateOpenRequests: false,
+      invalidationReason: null,
+      nextAuthDigestScheme: accountRow.authDigestScheme,
+    };
+  }
+
+  const isInitialWasmBaseline = accountRow.currentWasmHash === null;
+  const wasmHashChanged = !isInitialWasmBaseline;
+  const knownSchemeChanged =
+    liveInspection.inferredScheme !== null &&
+    liveInspection.inferredScheme !== accountRow.authDigestScheme;
+  const upgradedToUnknownWasm = wasmHashChanged && liveInspection.inferredScheme === null;
+  const overrideRequiresReconfirmation = wasmHashChanged && accountRow.schemeOverride;
+
+  if (isInitialWasmBaseline) {
+    const shouldInvalidateOpenRequests = !accountRow.schemeOverride && knownSchemeChanged;
+    const nextAuthDigestScheme =
+      shouldInvalidateOpenRequests && liveInspection.inferredScheme
+        ? liveInspection.inferredScheme
+        : accountRow.authDigestScheme;
+
+    return {
+      shouldUpdateAccount: true,
+      isInitialWasmBaseline,
+      wasmHashChanged,
+      knownSchemeChanged,
+      upgradedToUnknownWasm,
+      overrideRequiresReconfirmation,
+      shouldInvalidateOpenRequests,
+      invalidationReason: shouldInvalidateOpenRequests ? "KNOWN_SCHEME_CHANGE" : null,
+      nextAuthDigestScheme,
+    };
+  }
+
+  const shouldInvalidateOpenRequests =
+    knownSchemeChanged || upgradedToUnknownWasm || overrideRequiresReconfirmation;
+
+  let invalidationReason: WasmDriftInvalidationReason | null = null;
+  if (upgradedToUnknownWasm) {
+    invalidationReason = "UNKNOWN_WASM_UPGRADE";
+  } else if (knownSchemeChanged) {
+    invalidationReason = "KNOWN_SCHEME_CHANGE";
+  } else if (overrideRequiresReconfirmation) {
+    invalidationReason = "SCHEME_OVERRIDE_RECONFIRM_REQUIRED";
+  }
+
+  const nextAuthDigestScheme =
+    knownSchemeChanged && liveInspection.inferredScheme
+      ? liveInspection.inferredScheme
+      : accountRow.authDigestScheme;
+
+  return {
+    shouldUpdateAccount: true,
+    isInitialWasmBaseline,
+    wasmHashChanged,
+    knownSchemeChanged,
+    upgradedToUnknownWasm,
+    overrideRequiresReconfirmation,
+    shouldInvalidateOpenRequests,
+    invalidationReason,
+    nextAuthDigestScheme,
+  };
 }
 
 interface ResolvedAttemptTransition {
@@ -278,88 +384,99 @@ export async function runWorkerTick(deps: {
     }
   });
 
-  const accounts = await deps.db.select().from(smartAccounts);
-  for (const acc of accounts) {
+  const registeredAccounts = await deps.db.select().from(smartAccounts);
+  for (const accountRow of registeredAccounts) {
     try {
-      const live = await deps.rpcClient.getContractWasmHash(acc.contractId);
-      if (!live.wasmHashHex || live.wasmHashHex === acc.currentWasmHash) {
+      const liveInspection = await deps.rpcClient.getContractWasmHash(accountRow.contractId);
+      const driftEvaluation = evaluateAccountWasmDrift(accountRow, liveInspection);
+      if (!driftEvaluation.shouldUpdateAccount || !liveInspection.wasmHashHex) {
         continue;
       }
 
-      const schemeChanged =
-        live.inferredScheme !== null && live.inferredScheme !== acc.authDigestScheme;
-
-      await deps.db.transaction(async (tx) => {
-        const now = new Date();
-        await tx
+      const observedWasmHashHex = liveInspection.wasmHashHex;
+      await deps.db.transaction(async (databaseTransaction) => {
+        const driftTimestamp = new Date();
+        await databaseTransaction
           .update(smartAccounts)
           .set({
-            currentWasmHash: live.wasmHashHex,
-            authDigestScheme:
-              schemeChanged && live.inferredScheme ? live.inferredScheme : acc.authDigestScheme,
-            updatedAt: now,
+            currentWasmHash: observedWasmHashHex,
+            authDigestScheme: driftEvaluation.nextAuthDigestScheme,
+            updatedAt: driftTimestamp,
           })
-          .where(eq(smartAccounts.id, acc.id));
+          .where(eq(smartAccounts.id, accountRow.id));
 
-        await appendAuditEvent(tx, {
+        await appendAuditEvent(databaseTransaction, {
           entityType: "SMART_ACCOUNT",
-          entityId: acc.id,
+          entityId: accountRow.id,
           eventType: "SMART_ACCOUNT_WASM_CHANGED",
           actor: "worker",
           payload: {
-            previousWasmHash: acc.currentWasmHash,
-            newWasmHash: live.wasmHashHex,
-            previousScheme: acc.authDigestScheme,
-            newScheme: live.inferredScheme ?? acc.authDigestScheme,
+            previousWasmHash: accountRow.currentWasmHash,
+            newWasmHash: observedWasmHashHex,
+            previousScheme: accountRow.authDigestScheme,
+            newScheme: driftEvaluation.nextAuthDigestScheme,
+            wasmChanged: driftEvaluation.wasmHashChanged,
+            inferredScheme: liveInspection.inferredScheme,
+            schemeOverride: accountRow.schemeOverride,
+            invalidatedOpenRequests: driftEvaluation.shouldInvalidateOpenRequests,
+            invalidationReason: driftEvaluation.invalidationReason,
           },
         });
 
-        if (schemeChanged) {
-          const openRows = await tx
+        if (driftEvaluation.shouldInvalidateOpenRequests) {
+          const openOrReadyRequests = await databaseTransaction
             .select()
             .from(signingRequests)
             .where(
               and(
-                eq(signingRequests.smartAccountId, acc.id),
+                eq(signingRequests.smartAccountId, accountRow.id),
                 inArray(signingRequests.status, ["OPEN", "READY"]),
               ),
             )
             .for("update");
 
-          for (const reqRow of openRows) {
-            await tx
+          for (const affectedRequest of openOrReadyRequests) {
+            await databaseTransaction
               .update(signingRequests)
-              .set({ status: "INVALIDATED", updatedAt: now })
-              .where(eq(signingRequests.id, reqRow.id));
+              .set({ status: "INVALIDATED", updatedAt: driftTimestamp })
+              .where(eq(signingRequests.id, affectedRequest.id));
 
-            await tx
+            await databaseTransaction
               .update(signingSessions)
-              .set({ status: "CLOSED", closedAt: now, updatedAt: now })
+              .set({ status: "CLOSED", closedAt: driftTimestamp, updatedAt: driftTimestamp })
               .where(
                 and(
-                  eq(signingSessions.signingRequestId, reqRow.id),
+                  eq(signingSessions.signingRequestId, affectedRequest.id),
                   eq(signingSessions.status, "ACTIVE"),
                 ),
               );
 
-            await appendAuditEvent(tx, {
+            await appendAuditEvent(databaseTransaction, {
               entityType: "SIGNING_REQUEST",
-              entityId: reqRow.id,
+              entityId: affectedRequest.id,
               eventType: "SIGNING_REQUEST_INVALIDATED_SCHEME_DRIFT",
               actor: "worker",
               payload: {
-                previousScheme: acc.authDigestScheme,
-                newScheme: live.inferredScheme,
-                newWasmHash: live.wasmHashHex,
+                reason: driftEvaluation.invalidationReason,
+                previousWasmHash: accountRow.currentWasmHash,
+                newWasmHash: observedWasmHashHex,
+                previousScheme: accountRow.authDigestScheme,
+                newScheme: liveInspection.inferredScheme,
+                inferredScheme: liveInspection.inferredScheme,
+                schemeOverride: accountRow.schemeOverride,
               },
             });
-            invalidatedRequestIds.push(reqRow.id);
+            invalidatedRequestIds.push(affectedRequest.id);
           }
         }
       });
-    } catch (err) {
+    } catch (inspectionError) {
       deps.logger?.warn(
-        { contractId: acc.contractId, err: err instanceof Error ? err.message : String(err) },
+        {
+          contractId: accountRow.contractId,
+          error:
+            inspectionError instanceof Error ? inspectionError.message : String(inspectionError),
+        },
         "Failed live WASM inspection for smart account",
       );
     }

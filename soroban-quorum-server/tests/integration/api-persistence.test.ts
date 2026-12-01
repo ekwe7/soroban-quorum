@@ -2044,4 +2044,244 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("invalidates OPEN/READY requests on unknown WASM upgrades, cross-scheme upgrades, and schemeOverride drift while keeping repeated ticks idempotent", async () => {
+    const rpcClient = createRpcHarness();
+    let observedWasmHashHex: string | null = V08_WASM_HASH;
+    let observedInferredScheme: "legacy-concat" | "preimage-v1" | null = "preimage-v1";
+    rpcClient.getContractWasmHash = async () => ({
+      wasmHashHex: observedWasmHashHex,
+      inferredScheme: observedInferredScheme,
+    });
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    // 1. Register standard account (known WASM, schemeOverride=false) and create OPEN request
+    const primaryAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "WASM Drift Guard Vault" },
+    });
+    expect(primaryAccountResponse.statusCode).toBe(201);
+    const primaryAccount = primaryAccountResponse.json();
+    expect(primaryAccount.schemeOverride).toBe(false);
+
+    const openRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: primaryAccount.id,
+        title: "Open Request Before Unknown WASM Upgrade",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(openRequestResponse.statusCode).toBe(201);
+    const openRequest = openRequestResponse.json();
+
+    // Upgrade contract to an unrecognized WASM hash (inferredScheme: null)
+    const unknownWasmHashHex = "1".repeat(64);
+    observedWasmHashHex = unknownWasmHashHex;
+    observedInferredScheme = null;
+
+    const unknownUpgradeTick = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(unknownUpgradeTick.invalidatedRequestIds).toEqual([openRequest.id]);
+
+    const openRequestAfterUnknownUpgrade = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${openRequest.id}`,
+    });
+    expect(openRequestAfterUnknownUpgrade.json().status).toBe("INVALIDATED");
+    expect(openRequestAfterUnknownUpgrade.json().sessions[0].status).toBe("CLOSED");
+    expect(openRequestAfterUnknownUpgrade.json().sessions[0].closedAt).not.toBeNull();
+
+    const primaryAccountAfterUnknownUpgrade = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${primaryAccount.id}`,
+    });
+    expect(primaryAccountAfterUnknownUpgrade.json().currentWasmHash).toBe(unknownWasmHashHex);
+    expect(primaryAccountAfterUnknownUpgrade.json().authDigestScheme).toBe("preimage-v1");
+
+    // Repeated tick with unchanged WASM hash must be a strict no-op (zero extra audit events)
+    const auditCountBeforeRepeatTick = (await conn.db.select().from(auditEvents)).length;
+    const repeatedTick = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(repeatedTick.invalidatedRequestIds).toEqual([]);
+    const auditCountAfterRepeatTick = (await conn.db.select().from(auditEvents)).length;
+    expect(auditCountAfterRepeatTick).toBe(auditCountBeforeRepeatTick);
+
+    // 2. Create READY request and upgrade to a different known scheme (legacy-concat)
+    const readyRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: primaryAccount.id,
+        title: "Ready Request Before Cross-Scheme Upgrade",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_600, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(readyRequestResponse.statusCode).toBe(201);
+    const readyRequest = readyRequestResponse.json();
+
+    const readyDigest = Buffer.from(readyRequest.entries[0].authDigestHex, "hex");
+    const readySignatureHex = Buffer.from(ed25519Keypair.sign(readyDigest)).toString("hex");
+    const signReadyResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: readyRequest.sessions[0].id,
+        expectedFrozenContextHash: readyRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: readySignatureHex,
+      },
+    });
+    expect(signReadyResponse.statusCode).toBe(200);
+    expect(signReadyResponse.json().status).toBe("READY");
+
+    const legacyWasmHashHex = "2".repeat(64);
+    observedWasmHashHex = legacyWasmHashHex;
+    observedInferredScheme = "legacy-concat";
+
+    const crossSchemeTick = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(crossSchemeTick.invalidatedRequestIds).toEqual([readyRequest.id]);
+
+    const readyRequestAfterCrossScheme = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${readyRequest.id}`,
+    });
+    expect(readyRequestAfterCrossScheme.json().status).toBe("INVALIDATED");
+    expect(readyRequestAfterCrossScheme.json().sessions[0].status).toBe("CLOSED");
+
+    const primaryAccountAfterCrossScheme = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${primaryAccount.id}`,
+    });
+    expect(primaryAccountAfterCrossScheme.json().currentWasmHash).toBe(legacyWasmHashHex);
+    expect(primaryAccountAfterCrossScheme.json().authDigestScheme).toBe("legacy-concat");
+
+    // 3. Account with schemeOverride=true and initial null currentWasmHash hydrates cleanly without spurious invalidation,
+    //    then invalidates conservatively on a subsequent WASM hash change.
+    const overrideContractId = StrKey.encodeContract(Buffer.alloc(32, 0x55));
+    const overrideWasmBaselineHex = "3".repeat(64);
+    const overrideWasmUpgradedHex = "4".repeat(64);
+    let overrideLiveWasmHash: string | null = null;
+    let overrideLiveInferredScheme: "legacy-concat" | "preimage-v1" | null = null;
+
+    rpcClient.getContractWasmHash = async (contractId) => {
+      if (contractId === overrideContractId) {
+        return {
+          wasmHashHex: overrideLiveWasmHash,
+          inferredScheme: overrideLiveInferredScheme,
+        };
+      }
+      return {
+        wasmHashHex: observedWasmHashHex,
+        inferredScheme: observedInferredScheme,
+      };
+    };
+
+    const overrideAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: {
+        contractId: overrideContractId,
+        label: "Override Baseline Vault",
+        authDigestSchemeOverride: "preimage-v1",
+      },
+    });
+    expect(overrideAccountResponse.statusCode).toBe(201);
+    const overrideAccount = overrideAccountResponse.json();
+    expect(overrideAccount.currentWasmHash).toBeNull();
+    expect(overrideAccount.schemeOverride).toBe(true);
+
+    const overrideOpenRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: overrideAccount.id,
+        title: "Override Account Open Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(overrideContractId, 100_700, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(overrideOpenRequestResponse.statusCode).toBe(201);
+    const overrideOpenRequest = overrideOpenRequestResponse.json();
+
+    // First WASM discovery (null -> baseline hash) populates currentWasmHash without invalidating
+    overrideLiveWasmHash = overrideWasmBaselineHex;
+    overrideLiveInferredScheme = "preimage-v1";
+    const baselineHydrationTick = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(baselineHydrationTick.invalidatedRequestIds).toEqual([]);
+
+    const overrideRequestAfterHydration = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${overrideOpenRequest.id}`,
+    });
+    expect(overrideRequestAfterHydration.json().status).toBe("OPEN");
+
+    // Subsequent WASM hash change while schemeOverride=true invalidates conservatively
+    overrideLiveWasmHash = overrideWasmUpgradedHex;
+    overrideLiveInferredScheme = "preimage-v1";
+    const overrideUpgradeTick = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(overrideUpgradeTick.invalidatedRequestIds).toEqual([overrideOpenRequest.id]);
+
+    const overrideRequestAfterUpgrade = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${overrideOpenRequest.id}`,
+    });
+    expect(overrideRequestAfterUpgrade.json().status).toBe("INVALIDATED");
+    expect(overrideRequestAfterUpgrade.json().sessions[0].status).toBe("CLOSED");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const unknownDriftEvent = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === openRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_INVALIDATED_SCHEME_DRIFT",
+    );
+    const crossSchemeDriftEvent = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === readyRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_INVALIDATED_SCHEME_DRIFT",
+    );
+    const overrideDriftEvent = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === overrideOpenRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_INVALIDATED_SCHEME_DRIFT",
+    );
+    expect(unknownDriftEvent?.payload.reason).toBe("UNKNOWN_WASM_UPGRADE");
+    expect(crossSchemeDriftEvent?.payload.reason).toBe("KNOWN_SCHEME_CHANGE");
+    expect(overrideDriftEvent?.payload.reason).toBe("SCHEME_OVERRIDE_RECONFIRM_REQUIRED");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });
