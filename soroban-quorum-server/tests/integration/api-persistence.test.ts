@@ -375,4 +375,204 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     void signingRequests;
     await app.close();
   });
+
+  it("commits EXPIRED status, closes active sessions, and logs audit event when POST /signatures arrives past expiration", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Lazy Signature Expiry Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Expire During Signature",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const secondarySessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/sessions`,
+      payload: { createdBy: "second-operator" },
+    });
+    expect(secondarySessionResponse.statusCode).toBe(201);
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    currentLedger = 100_500;
+    const expiredSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(expiredSignatureResponse.statusCode).toBe(410);
+    expect(expiredSignatureResponse.json().error.code).toBe("EXPIRED_AUTHORIZATION");
+
+    const fetchedAfterExpiryResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(fetchedAfterExpiryResponse.statusCode).toBe(200);
+    const fetchedAfterExpiry = fetchedAfterExpiryResponse.json();
+    expect(fetchedAfterExpiry.status).toBe("EXPIRED");
+    expect(fetchedAfterExpiry.verifiedSignatureCount).toBe(0);
+    expect(fetchedAfterExpiry.sessions).toHaveLength(2);
+    for (const session of fetchedAfterExpiry.sessions) {
+      expect(session.status).toBe("EXPIRED");
+      expect(session.closedAt).not.toBeNull();
+    }
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const expiredAuditEvents = allAuditEvents.filter(
+      (auditEvent) =>
+        auditEvent.entityId === createdRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_EXPIRED",
+    );
+    expect(expiredAuditEvents).toHaveLength(1);
+    expect(expiredAuditEvents[0].actor).toBe("system");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    const workerSweepAfterExpiry = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(workerSweepAfterExpiry.expiredRequestIds).toEqual([]);
+
+    await application.close();
+  });
+
+  it("commits EXPIRED status and logs audit event when POST /assemble or /resimulate arrives past expiration", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Lazy Assembly Expiry Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Expire Before Assemble",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    const readySignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: createdRequest.sessions[0].id,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(readySignatureResponse.statusCode).toBe(200);
+    expect(readySignatureResponse.json().status).toBe("READY");
+
+    currentLedger = 100_501;
+    const assembledExpirationResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: createdRequest.sessions[0].id },
+    });
+    expect(assembledExpirationResponse.statusCode).toBe(410);
+    expect(assembledExpirationResponse.json().error.code).toBe("EXPIRED_AUTHORIZATION");
+
+    const fetchedAfterExpiryResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(fetchedAfterExpiryResponse.statusCode).toBe(200);
+    const fetchedAfterExpiry = fetchedAfterExpiryResponse.json();
+    expect(fetchedAfterExpiry.status).toBe("EXPIRED");
+    for (const session of fetchedAfterExpiry.sessions) {
+      expect(session.status).toBe("EXPIRED");
+      expect(session.closedAt).not.toBeNull();
+    }
+
+    const feePayerKeypair = Keypair.random();
+    const resimulateExpirationResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/resimulate`,
+      payload: {
+        sessionId: createdRequest.sessions[0].id,
+        feePayerAddress: feePayerKeypair.publicKey(),
+      },
+    });
+    expect(resimulateExpirationResponse.statusCode).toBe(410);
+    expect(resimulateExpirationResponse.json().error.code).toBe("EXPIRED_AUTHORIZATION");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const expiredAuditEvents = allAuditEvents.filter(
+      (auditEvent) =>
+        auditEvent.entityId === createdRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_EXPIRED",
+    );
+    expect(expiredAuditEvents).toHaveLength(1);
+    expect(expiredAuditEvents[0].actor).toBe("system");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
-import { asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
 import {
   appendAuditEvent,
@@ -60,6 +60,23 @@ export interface CoSigningServiceDeps {
   rpcClient: StellarRpcClient;
   relayerClient?: OpenZeppelinRelayerClient;
 }
+
+type SignatureSubmissionTransactionResult =
+  | { expired: true; targetExpirationLedger: number }
+  | { expired: false };
+
+type AuthorizationAssemblyTransactionResult =
+  | {
+      expired: true;
+      shouldPersistExpiration: boolean;
+      minExpirationLedger: number;
+    }
+  | {
+      expired: false;
+      hostFunctionXdr: string;
+      assembledAuthEntryXdrs: string[];
+      frozenContextHash: string;
+    };
 
 export class CoSigningService {
   private readonly config: QuorumConfig;
@@ -608,6 +625,64 @@ export class CoSigningService {
     return { sessionId, request: await this.getSigningRequest(signingRequestId) };
   }
 
+  /**
+   * Commits lazy EXPIRED state transitions across the signing request, active sessions,
+   * and audit hash chain in a standalone transaction so domain errors thrown afterward do
+   * not roll back expiration persistence.
+   */
+  private async markRequestExpiredCommitted(
+    signingRequestId: string,
+    latestLedger: number,
+    observedExpirationLedger: number,
+  ): Promise<void> {
+    await this.db.transaction(async (databaseTransaction) => {
+      const [lockedSigningRequest] = await databaseTransaction
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId))
+        .for("update");
+
+      if (
+        !lockedSigningRequest ||
+        (lockedSigningRequest.status !== "OPEN" && lockedSigningRequest.status !== "READY")
+      ) {
+        return;
+      }
+
+      const expirationTimestamp = new Date();
+      await databaseTransaction
+        .update(signingRequests)
+        .set({ status: "EXPIRED", updatedAt: expirationTimestamp })
+        .where(eq(signingRequests.id, signingRequestId));
+
+      await databaseTransaction
+        .update(signingSessions)
+        .set({
+          status: "EXPIRED",
+          closedAt: expirationTimestamp,
+          updatedAt: expirationTimestamp,
+        })
+        .where(
+          and(
+            eq(signingSessions.signingRequestId, signingRequestId),
+            eq(signingSessions.status, "ACTIVE"),
+          ),
+        );
+
+      await appendAuditEvent(databaseTransaction, {
+        entityType: "SIGNING_REQUEST",
+        entityId: signingRequestId,
+        eventType: "SIGNING_REQUEST_EXPIRED",
+        actor: "system",
+        payload: {
+          minExpirationLedger: lockedSigningRequest.minExpirationLedger,
+          observedExpirationLedger,
+          latestLedger,
+        },
+      });
+    });
+  }
+
   async submitSignature(
     signingRequestId: string,
     input:
@@ -642,234 +717,255 @@ export class CoSigningService {
   ): Promise<SigningRequestDetailDto> {
     const latestLedger = await this.rpcClient.getLatestLedgerSequence();
 
-    await this.db.transaction(async (tx) => {
-      const [reqRow] = await tx
-        .select()
-        .from(signingRequests)
-        .where(eq(signingRequests.id, signingRequestId))
-        .for("update");
+    const submissionTransactionResult: SignatureSubmissionTransactionResult =
+      await this.db.transaction(async (databaseTransaction) => {
+        const [signingRequestRow] = await databaseTransaction
+          .select()
+          .from(signingRequests)
+          .where(eq(signingRequests.id, signingRequestId))
+          .for("update");
 
-      if (!reqRow) {
-        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
-      }
+        if (!signingRequestRow) {
+          throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+        }
 
-      if (reqRow.status !== "OPEN" && reqRow.status !== "READY") {
-        throw new ConflictError(`Cannot submit signature when request status is ${reqRow.status}`);
-      }
+        if (signingRequestRow.status !== "OPEN" && signingRequestRow.status !== "READY") {
+          throw new ConflictError(
+            `Cannot submit signature when request status is ${signingRequestRow.status}`,
+          );
+        }
 
-      if (input.expectedFrozenContextHash.toLowerCase() !== reqRow.frozenContextHash) {
-        throw new AuthorizationIntegrityError(
-          "Submitted expectedFrozenContextHash does not match server frozen authorization context",
-          {
-            expected: reqRow.frozenContextHash,
-            provided: input.expectedFrozenContextHash,
-          },
+        if (input.expectedFrozenContextHash.toLowerCase() !== signingRequestRow.frozenContextHash) {
+          throw new AuthorizationIntegrityError(
+            "Submitted expectedFrozenContextHash does not match server frozen authorization context",
+            {
+              expected: signingRequestRow.frozenContextHash,
+              provided: input.expectedFrozenContextHash,
+            },
+          );
+        }
+
+        const [smartAccount] = await databaseTransaction
+          .select()
+          .from(smartAccounts)
+          .where(eq(smartAccounts.id, signingRequestRow.smartAccountId));
+
+        assertFrozenContextIntegrity(
+          signingRequestRow.frozenContextJson,
+          signingRequestRow.frozenContextHash,
+          smartAccount.authDigestScheme,
+          smartAccount.networkPassphrase,
         );
-      }
 
-      const [account] = await tx
-        .select()
-        .from(smartAccounts)
-        .where(eq(smartAccounts.id, reqRow.smartAccountId));
+        const entries = await databaseTransaction
+          .select()
+          .from(authorizationEntries)
+          .where(eq(authorizationEntries.signingRequestId, signingRequestId))
+          .orderBy(asc(authorizationEntries.entryIndex));
 
-      assertFrozenContextIntegrity(
-        reqRow.frozenContextJson,
-        reqRow.frozenContextHash,
-        account.authDigestScheme,
-        account.networkPassphrase,
-      );
+        const targetEntry = input.authorizationEntryId
+          ? entries.find((authorizationEntry) => authorizationEntry.id === input.authorizationEntryId)
+          : entries[0];
+        if (!targetEntry) {
+          throw new NotFoundError("Target authorization entry not found for signing request");
+        }
 
-      const entries = await tx
-        .select()
-        .from(authorizationEntries)
-        .where(eq(authorizationEntries.signingRequestId, signingRequestId))
-        .orderBy(asc(authorizationEntries.entryIndex));
+        if (latestLedger >= targetEntry.signatureExpirationLedger) {
+          return {
+            expired: true,
+            targetExpirationLedger: targetEntry.signatureExpirationLedger,
+          };
+        }
 
-      const targetEntry = input.authorizationEntryId
-        ? entries.find((e) => e.id === input.authorizationEntryId)
-        : entries[0];
-      if (!targetEntry) {
-        throw new NotFoundError("Target authorization entry not found for signing request");
-      }
+        const computedSignerFingerprint = signerFingerprint(input);
+        const participants = await databaseTransaction
+          .select()
+          .from(signingParticipants)
+          .where(eq(signingParticipants.signingRequestId, signingRequestId));
 
-      if (latestLedger >= targetEntry.signatureExpirationLedger) {
-        await tx
-          .update(signingRequests)
-          .set({ status: "EXPIRED", updatedAt: new Date() })
-          .where(eq(signingRequests.id, signingRequestId));
-        throw new ExpiredAuthorizationError(
-          `Authorization entry expired at ledger ${targetEntry.signatureExpirationLedger} (latestLedger=${latestLedger})`,
+        const participant = participants.find(
+          (candidateParticipant) => candidateParticipant.signerFingerprint === computedSignerFingerprint,
         );
-      }
+        if (!participant) {
+          throw new AuthorizationIntegrityError(
+            `Signer ${computedSignerFingerprint} is not an authorized participant of signing request ${signingRequestId}`,
+          );
+        }
 
-      const fp = signerFingerprint(input);
-      const participants = await tx
-        .select()
-        .from(signingParticipants)
-        .where(eq(signingParticipants.signingRequestId, signingRequestId));
+        const existingSignatures = await databaseTransaction
+          .select()
+          .from(collectedSignatures)
+          .where(eq(collectedSignatures.authorizationEntryId, targetEntry.id));
 
-      const participant = participants.find((p) => p.signerFingerprint === fp);
-      if (!participant) {
-        throw new AuthorizationIntegrityError(
-          `Signer ${fp} is not an authorized participant of signing request ${signingRequestId}`,
+        if (
+          existingSignatures.some(
+            (storedSignature) => storedSignature.signerFingerprint === computedSignerFingerprint,
+          )
+        ) {
+          throw new ConflictError(
+            `Signer ${computedSignerFingerprint} already signed authorization entry ${targetEntry.id}`,
+          );
+        }
+
+        const parsedEntry = parseAuthEntryXdr(targetEntry.unsignedEntryXdr);
+        const computedDigest = computeEntryAuthDigest(
+          smartAccount.networkPassphrase,
+          parsedEntry,
+          targetEntry.signatureExpirationLedger,
+          targetEntry.contextRuleIds,
+          smartAccount.authDigestScheme,
         );
-      }
 
-      const existingSigs = await tx
-        .select()
-        .from(collectedSignatures)
-        .where(eq(collectedSignatures.authorizationEntryId, targetEntry.id));
+        if (computedDigest.authDigest.toString("hex") !== targetEntry.authDigestHex) {
+          throw new AuthorizationIntegrityError(
+            "Stored authorization entry authDigestHex failed integrity recomputation",
+          );
+        }
 
-      if (existingSigs.some((s) => s.signerFingerprint === fp)) {
-        throw new ConflictError(`Signer ${fp} already signed authorization entry ${targetEntry.id}`);
-      }
+        const verificationTimestamp = new Date();
+        if (input.signerType === "ED25519_EXTERNAL") {
+          verifyEd25519ExternalSignature({
+            publicKeyHex: input.publicKeyHex,
+            authDigest: computedDigest.authDigest,
+            signatureHex: input.signatureHex,
+          });
 
-      const parsedEntry = parseAuthEntryXdr(targetEntry.unsignedEntryXdr);
-      const computedDigest = computeEntryAuthDigest(
-        account.networkPassphrase,
-        parsedEntry,
-        targetEntry.signatureExpirationLedger,
-        targetEntry.contextRuleIds,
-        account.authDigestScheme,
-      );
+          await databaseTransaction.insert(collectedSignatures).values({
+            id: crypto.randomUUID(),
+            authorizationEntryId: targetEntry.id,
+            signingRequestId,
+            sessionId: input.sessionId ?? null,
+            signerType: "ED25519_EXTERNAL",
+            signerFingerprint: computedSignerFingerprint,
+            verifierAddress: input.verifierAddress,
+            publicKeyHex: input.publicKeyHex.toLowerCase(),
+            accountAddress: null,
+            signatureHex: input.signatureHex.toLowerCase(),
+            webauthnAuthDataB64u: null,
+            webauthnClientDataB64u: null,
+            delegatedEntryXdr: null,
+            verifiedOffchain: true,
+            verifiedAt: verificationTimestamp,
+            createdAt: verificationTimestamp,
+          });
+        } else if (input.signerType === "WEBAUTHN_EXTERNAL") {
+          const verifiedWebAuthn = verifyWebAuthnSignature({
+            publicKeyHex: input.publicKeyHex,
+            authDigest: computedDigest.authDigest,
+            authenticatorDataBase64Url: input.authenticatorDataBase64Url,
+            clientDataJsonBase64Url: input.clientDataJsonBase64Url,
+            signatureBase64Url: input.signatureBase64Url,
+            policy: {
+              expectedRpId: this.config.webauthnRpId,
+              allowedOrigins: this.config.webauthnAllowedOrigins,
+            },
+          });
 
-      if (computedDigest.authDigest.toString("hex") !== targetEntry.authDigestHex) {
-        throw new AuthorizationIntegrityError(
-          "Stored authorization entry authDigestHex failed integrity recomputation",
-        );
-      }
+          await databaseTransaction.insert(collectedSignatures).values({
+            id: crypto.randomUUID(),
+            authorizationEntryId: targetEntry.id,
+            signingRequestId,
+            sessionId: input.sessionId ?? null,
+            signerType: "WEBAUTHN_EXTERNAL",
+            signerFingerprint: computedSignerFingerprint,
+            verifierAddress: input.verifierAddress,
+            publicKeyHex: verifiedWebAuthn.canonicalPublicKeyHex,
+            accountAddress: null,
+            signatureHex: verifiedWebAuthn.rawLowSSignature.toString("hex"),
+            webauthnAuthDataB64u: input.authenticatorDataBase64Url,
+            webauthnClientDataB64u: input.clientDataJsonBase64Url,
+            delegatedEntryXdr: null,
+            verifiedOffchain: true,
+            verifiedAt: verificationTimestamp,
+            createdAt: verificationTimestamp,
+          });
+        } else {
+          verifyDelegatedAuthEntry({
+            signedAuthEntryXdr: input.signedAuthEntryXdr,
+            expectedAccountAddress: input.accountAddress,
+            smartAccountContractId: smartAccount.contractId,
+            expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
+            networkPassphrase: smartAccount.networkPassphrase,
+            currentLedger: latestLedger,
+          });
 
-      const now = new Date();
-      if (input.signerType === "ED25519_EXTERNAL") {
-        verifyEd25519ExternalSignature({
-          publicKeyHex: input.publicKeyHex,
-          authDigest: computedDigest.authDigest,
-          signatureHex: input.signatureHex,
-        });
+          await databaseTransaction.insert(collectedSignatures).values({
+            id: crypto.randomUUID(),
+            authorizationEntryId: targetEntry.id,
+            signingRequestId,
+            sessionId: input.sessionId ?? null,
+            signerType: "DELEGATED_G",
+            signerFingerprint: computedSignerFingerprint,
+            verifierAddress: null,
+            publicKeyHex: null,
+            accountAddress: input.accountAddress,
+            signatureHex: null,
+            webauthnAuthDataB64u: null,
+            webauthnClientDataB64u: null,
+            delegatedEntryXdr: input.signedAuthEntryXdr,
+            verifiedOffchain: true,
+            verifiedAt: verificationTimestamp,
+            createdAt: verificationTimestamp,
+          });
+        }
 
-        await tx.insert(collectedSignatures).values({
-          id: crypto.randomUUID(),
-          authorizationEntryId: targetEntry.id,
-          signingRequestId,
-          sessionId: input.sessionId ?? null,
-          signerType: "ED25519_EXTERNAL",
-          signerFingerprint: fp,
-          verifierAddress: input.verifierAddress,
-          publicKeyHex: input.publicKeyHex.toLowerCase(),
-          accountAddress: null,
-          signatureHex: input.signatureHex.toLowerCase(),
-          webauthnAuthDataB64u: null,
-          webauthnClientDataB64u: null,
-          delegatedEntryXdr: null,
-          verifiedOffchain: true,
-          verifiedAt: now,
-          createdAt: now,
-        });
-      } else if (input.signerType === "WEBAUTHN_EXTERNAL") {
-        const verifiedWebAuthn = verifyWebAuthnSignature({
-          publicKeyHex: input.publicKeyHex,
-          authDigest: computedDigest.authDigest,
-          authenticatorDataBase64Url: input.authenticatorDataBase64Url,
-          clientDataJsonBase64Url: input.clientDataJsonBase64Url,
-          signatureBase64Url: input.signatureBase64Url,
-          policy: {
-            expectedRpId: this.config.webauthnRpId,
-            allowedOrigins: this.config.webauthnAllowedOrigins,
-          },
-        });
-
-        await tx.insert(collectedSignatures).values({
-          id: crypto.randomUUID(),
-          authorizationEntryId: targetEntry.id,
-          signingRequestId,
-          sessionId: input.sessionId ?? null,
-          signerType: "WEBAUTHN_EXTERNAL",
-          signerFingerprint: fp,
-          verifierAddress: input.verifierAddress,
-          publicKeyHex: verifiedWebAuthn.canonicalPublicKeyHex,
-          accountAddress: null,
-          signatureHex: verifiedWebAuthn.rawLowSSignature.toString("hex"),
-          webauthnAuthDataB64u: input.authenticatorDataBase64Url,
-          webauthnClientDataB64u: input.clientDataJsonBase64Url,
-          delegatedEntryXdr: null,
-          verifiedOffchain: true,
-          verifiedAt: now,
-          createdAt: now,
-        });
-      } else {
-        verifyDelegatedAuthEntry({
-          signedAuthEntryXdr: input.signedAuthEntryXdr,
-          expectedAccountAddress: input.accountAddress,
-          smartAccountContractId: account.contractId,
-          expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
-          networkPassphrase: account.networkPassphrase,
-          currentLedger: latestLedger,
-        });
-
-        await tx.insert(collectedSignatures).values({
-          id: crypto.randomUUID(),
-          authorizationEntryId: targetEntry.id,
-          signingRequestId,
-          sessionId: input.sessionId ?? null,
-          signerType: "DELEGATED_G",
-          signerFingerprint: fp,
-          verifierAddress: null,
-          publicKeyHex: null,
-          accountAddress: input.accountAddress,
-          signatureHex: null,
-          webauthnAuthDataB64u: null,
-          webauthnClientDataB64u: null,
-          delegatedEntryXdr: input.signedAuthEntryXdr,
-          verifiedOffchain: true,
-          verifiedAt: now,
-          createdAt: now,
-        });
-      }
-
-      await appendAuditEvent(tx, {
-        entityType: "SIGNING_REQUEST",
-        entityId: signingRequestId,
-        eventType: "SIGNATURE_COLLECTED",
-        actor: fp,
-        payload: {
-          authorizationEntryId: targetEntry.id,
-          signerType: input.signerType,
-          sessionId: input.sessionId ?? null,
-        },
-      });
-
-      const allReqSigs = await tx
-        .select()
-        .from(collectedSignatures)
-        .where(eq(collectedSignatures.signingRequestId, signingRequestId));
-
-      const allEntriesReady = entries.every((entryRow) => {
-        const entrySigCount = new Set(
-          allReqSigs
-            .filter((s) => s.authorizationEntryId === entryRow.id)
-            .map((s) => s.signerFingerprint),
-        ).size;
-        return entrySigCount >= reqRow.requiredThreshold;
-      });
-
-      if (allEntriesReady && reqRow.status === "OPEN") {
-        await tx
-          .update(signingRequests)
-          .set({ status: "READY", updatedAt: now })
-          .where(eq(signingRequests.id, signingRequestId));
-
-        await appendAuditEvent(tx, {
+        await appendAuditEvent(databaseTransaction, {
           entityType: "SIGNING_REQUEST",
           entityId: signingRequestId,
-          eventType: "SIGNING_REQUEST_READY",
-          actor: "system",
+          eventType: "SIGNATURE_COLLECTED",
+          actor: computedSignerFingerprint,
           payload: {
-            requiredThreshold: reqRow.requiredThreshold,
-            collectedCount: allReqSigs.length,
+            authorizationEntryId: targetEntry.id,
+            signerType: input.signerType,
+            sessionId: input.sessionId ?? null,
           },
         });
-      }
-    });
+
+        const allRequestSignatures = await databaseTransaction
+          .select()
+          .from(collectedSignatures)
+          .where(eq(collectedSignatures.signingRequestId, signingRequestId));
+
+        const allEntriesReady = entries.every((entryRow) => {
+          const entrySignatureCount = new Set(
+            allRequestSignatures
+              .filter((storedSignature) => storedSignature.authorizationEntryId === entryRow.id)
+              .map((storedSignature) => storedSignature.signerFingerprint),
+          ).size;
+          return entrySignatureCount >= signingRequestRow.requiredThreshold;
+        });
+
+        if (allEntriesReady && signingRequestRow.status === "OPEN") {
+          await databaseTransaction
+            .update(signingRequests)
+            .set({ status: "READY", updatedAt: verificationTimestamp })
+            .where(eq(signingRequests.id, signingRequestId));
+
+          await appendAuditEvent(databaseTransaction, {
+            entityType: "SIGNING_REQUEST",
+            entityId: signingRequestId,
+            eventType: "SIGNING_REQUEST_READY",
+            actor: "system",
+            payload: {
+              requiredThreshold: signingRequestRow.requiredThreshold,
+              collectedCount: allRequestSignatures.length,
+            },
+          });
+        }
+
+        return { expired: false };
+      });
+
+    if (submissionTransactionResult.expired) {
+      await this.markRequestExpiredCommitted(
+        signingRequestId,
+        latestLedger,
+        submissionTransactionResult.targetExpirationLedger,
+      );
+      throw new ExpiredAuthorizationError(
+        `Authorization entry expired at ledger ${submissionTransactionResult.targetExpirationLedger} (latestLedger=${latestLedger})`,
+      );
+    }
 
     return this.getSigningRequest(signingRequestId);
   }
@@ -884,187 +980,229 @@ export class CoSigningService {
   }> {
     const latestLedger = await this.rpcClient.getLatestLedgerSequence();
 
-    return this.db.transaction(async (tx) => {
-      const [reqRow] = await tx
-        .select()
-        .from(signingRequests)
-        .where(eq(signingRequests.id, signingRequestId))
-        .for("update");
+    const assemblyTransactionResult: AuthorizationAssemblyTransactionResult =
+      await this.db.transaction(async (databaseTransaction) => {
+        const [signingRequestRow] = await databaseTransaction
+          .select()
+          .from(signingRequests)
+          .where(eq(signingRequests.id, signingRequestId))
+          .for("update");
 
-      if (!reqRow) {
-        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
-      }
-
-      if (reqRow.status === "EXPIRED" || latestLedger >= reqRow.minExpirationLedger) {
-        if (reqRow.status !== "EXPIRED" && reqRow.status !== "EXECUTED") {
-          await tx
-            .update(signingRequests)
-            .set({ status: "EXPIRED", updatedAt: new Date() })
-            .where(eq(signingRequests.id, signingRequestId));
+        if (!signingRequestRow) {
+          throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
         }
-        throw new ExpiredAuthorizationError(
-          `SigningRequest expired (minExpirationLedger=${reqRow.minExpirationLedger}, latestLedger=${latestLedger})`,
+
+        if (
+          signingRequestRow.status === "EXPIRED" ||
+          latestLedger >= signingRequestRow.minExpirationLedger
+        ) {
+          const shouldPersistExpiration =
+            signingRequestRow.status === "OPEN" || signingRequestRow.status === "READY";
+          return {
+            expired: true,
+            shouldPersistExpiration,
+            minExpirationLedger: signingRequestRow.minExpirationLedger,
+          };
+        }
+
+        if (signingRequestRow.status !== "READY" && signingRequestRow.status !== "OPEN") {
+          throw new ConflictError(`Cannot assemble request in status ${signingRequestRow.status}`);
+        }
+
+        const [smartAccount] = await databaseTransaction
+          .select()
+          .from(smartAccounts)
+          .where(eq(smartAccounts.id, signingRequestRow.smartAccountId));
+
+        assertFrozenContextIntegrity(
+          signingRequestRow.frozenContextJson,
+          signingRequestRow.frozenContextHash,
+          smartAccount.authDigestScheme,
+          smartAccount.networkPassphrase,
         );
-      }
 
-      if (reqRow.status !== "READY" && reqRow.status !== "OPEN") {
-        throw new ConflictError(`Cannot assemble request in status ${reqRow.status}`);
-      }
+        const entries = await databaseTransaction
+          .select()
+          .from(authorizationEntries)
+          .where(eq(authorizationEntries.signingRequestId, signingRequestId))
+          .orderBy(asc(authorizationEntries.entryIndex));
 
-      const [account] = await tx
-        .select()
-        .from(smartAccounts)
-        .where(eq(smartAccounts.id, reqRow.smartAccountId));
+        const persistedSignatures = await databaseTransaction
+          .select()
+          .from(collectedSignatures)
+          .where(eq(collectedSignatures.signingRequestId, signingRequestId));
 
-      assertFrozenContextIntegrity(
-        reqRow.frozenContextJson,
-        reqRow.frozenContextHash,
-        account.authDigestScheme,
-        account.networkPassphrase,
-      );
+        const assembledEntries: xdr.SorobanAuthorizationEntry[] = [];
+        const nestedDelegatedEntries: xdr.SorobanAuthorizationEntry[] = [];
 
-      const entries = await tx
-        .select()
-        .from(authorizationEntries)
-        .where(eq(authorizationEntries.signingRequestId, signingRequestId))
-        .orderBy(asc(authorizationEntries.entryIndex));
-
-      const sigs = await tx
-        .select()
-        .from(collectedSignatures)
-        .where(eq(collectedSignatures.signingRequestId, signingRequestId));
-
-      const assembledEntries: xdr.SorobanAuthorizationEntry[] = [];
-      const nestedDelegatedEntries: xdr.SorobanAuthorizationEntry[] = [];
-
-      for (const entryRow of entries) {
-        const entrySigs = sigs.filter((s) => s.authorizationEntryId === entryRow.id);
-        if (entrySigs.length < reqRow.requiredThreshold) {
-          throw new ConflictError(
-            `Threshold not met for entry ${entryRow.entryIndex}: ${entrySigs.length}/${reqRow.requiredThreshold}`,
+        for (const entryRow of entries) {
+          const entrySignatures = persistedSignatures.filter(
+            (storedSignature) => storedSignature.authorizationEntryId === entryRow.id,
           );
+          if (entrySignatures.length < signingRequestRow.requiredThreshold) {
+            throw new ConflictError(
+              `Threshold not met for entry ${entryRow.entryIndex}: ${entrySignatures.length}/${signingRequestRow.requiredThreshold}`,
+            );
+          }
+
+          const unsignedEntry = parseAuthEntryXdr(entryRow.unsignedEntryXdr);
+          const computedDigest = computeEntryAuthDigest(
+            smartAccount.networkPassphrase,
+            unsignedEntry,
+            entryRow.signatureExpirationLedger,
+            entryRow.contextRuleIds,
+            smartAccount.authDigestScheme,
+          );
+
+          const signerMapEntries: Array<{ signer: ContractSigner; signatureBytes: Buffer }> = [];
+
+          for (const storedSignature of entrySignatures) {
+            if (storedSignature.signerType === "ED25519_EXTERNAL") {
+              if (
+                !storedSignature.verifierAddress ||
+                !storedSignature.publicKeyHex ||
+                !storedSignature.signatureHex
+              ) {
+                throw new AuthorizationIntegrityError("Incomplete persisted Ed25519 signature");
+              }
+              verifyEd25519ExternalSignature({
+                publicKeyHex: storedSignature.publicKeyHex,
+                authDigest: computedDigest.authDigest,
+                signatureHex: storedSignature.signatureHex,
+              });
+              signerMapEntries.push({
+                signer: {
+                  tag: "External",
+                  values: [
+                    storedSignature.verifierAddress,
+                    Buffer.from(storedSignature.publicKeyHex, "hex"),
+                  ],
+                },
+                signatureBytes: Buffer.from(storedSignature.signatureHex, "hex"),
+              });
+            } else if (storedSignature.signerType === "WEBAUTHN_EXTERNAL") {
+              if (
+                !storedSignature.verifierAddress ||
+                !storedSignature.publicKeyHex ||
+                !storedSignature.signatureHex ||
+                !storedSignature.webauthnAuthDataB64u ||
+                !storedSignature.webauthnClientDataB64u
+              ) {
+                throw new AuthorizationIntegrityError("Incomplete persisted WebAuthn signature");
+              }
+              const verifiedWebAuthn = verifyWebAuthnSignature({
+                publicKeyHex: storedSignature.publicKeyHex,
+                authDigest: computedDigest.authDigest,
+                authenticatorDataBase64Url: storedSignature.webauthnAuthDataB64u,
+                clientDataJsonBase64Url: storedSignature.webauthnClientDataB64u,
+                signatureBase64Url: Buffer.from(storedSignature.signatureHex, "hex").toString(
+                  "base64url",
+                ),
+                policy: {
+                  expectedRpId: this.config.webauthnRpId,
+                  allowedOrigins: this.config.webauthnAllowedOrigins,
+                },
+              });
+              signerMapEntries.push({
+                signer: {
+                  tag: "External",
+                  values: [
+                    storedSignature.verifierAddress,
+                    Buffer.from(verifiedWebAuthn.canonicalPublicKeyHex, "hex"),
+                  ],
+                },
+                signatureBytes: buildWebAuthnSignatureBytes({
+                  authenticatorData: fromBase64Url(
+                    storedSignature.webauthnAuthDataB64u,
+                    "authenticatorData",
+                  ),
+                  clientData: fromBase64Url(
+                    storedSignature.webauthnClientDataB64u,
+                    "clientDataJSON",
+                  ),
+                  signature: Buffer.from(storedSignature.signatureHex, "hex"),
+                }),
+              });
+            } else {
+              if (!storedSignature.accountAddress || !storedSignature.delegatedEntryXdr) {
+                throw new AuthorizationIntegrityError("Incomplete persisted Delegated signature");
+              }
+              const verifiedDelegated = verifyDelegatedAuthEntry({
+                signedAuthEntryXdr: storedSignature.delegatedEntryXdr,
+                expectedAccountAddress: storedSignature.accountAddress,
+                smartAccountContractId: smartAccount.contractId,
+                expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
+                networkPassphrase: smartAccount.networkPassphrase,
+                currentLedger: latestLedger,
+              });
+              signerMapEntries.push({
+                signer: { tag: "Delegated", values: [storedSignature.accountAddress] },
+                signatureBytes: Buffer.alloc(0),
+              });
+              nestedDelegatedEntries.push(verifiedDelegated.entry);
+            }
+          }
+
+          const authPayloadScVal = writeAuthPayload({
+            contextRuleIds: entryRow.contextRuleIds,
+            signers: signerMapEntries,
+          });
+
+          const signedRootEntry = withUpdatedAddressCredentials(unsignedEntry, {
+            signatureExpirationLedger: entryRow.signatureExpirationLedger,
+            signature: authPayloadScVal,
+          });
+          assembledEntries.push(signedRootEntry);
         }
 
-        const unsigned = parseAuthEntryXdr(entryRow.unsignedEntryXdr);
-        const computedDigest = computeEntryAuthDigest(
-          account.networkPassphrase,
-          unsigned,
-          entryRow.signatureExpirationLedger,
-          entryRow.contextRuleIds,
-          account.authDigestScheme,
+        const assembledAuthEntryXdrs = [...assembledEntries, ...nestedDelegatedEntries].map(
+          (authorizationEntry) => Buffer.from(authorizationEntry.toXdr()).toString("base64"),
         );
 
-        const signerMapEntries: Array<{ signer: ContractSigner; signatureBytes: Buffer }> = [];
-
-        for (const sig of entrySigs) {
-          if (sig.signerType === "ED25519_EXTERNAL") {
-            if (!sig.verifierAddress || !sig.publicKeyHex || !sig.signatureHex) {
-              throw new AuthorizationIntegrityError("Incomplete persisted Ed25519 signature");
-            }
-            verifyEd25519ExternalSignature({
-              publicKeyHex: sig.publicKeyHex,
-              authDigest: computedDigest.authDigest,
-              signatureHex: sig.signatureHex,
-            });
-            signerMapEntries.push({
-              signer: {
-                tag: "External",
-                values: [sig.verifierAddress, Buffer.from(sig.publicKeyHex, "hex")],
-              },
-              signatureBytes: Buffer.from(sig.signatureHex, "hex"),
-            });
-          } else if (sig.signerType === "WEBAUTHN_EXTERNAL") {
-            if (
-              !sig.verifierAddress ||
-              !sig.publicKeyHex ||
-              !sig.signatureHex ||
-              !sig.webauthnAuthDataB64u ||
-              !sig.webauthnClientDataB64u
-            ) {
-              throw new AuthorizationIntegrityError("Incomplete persisted WebAuthn signature");
-            }
-            const verified = verifyWebAuthnSignature({
-              publicKeyHex: sig.publicKeyHex,
-              authDigest: computedDigest.authDigest,
-              authenticatorDataBase64Url: sig.webauthnAuthDataB64u,
-              clientDataJsonBase64Url: sig.webauthnClientDataB64u,
-              signatureBase64Url: Buffer.from(sig.signatureHex, "hex").toString("base64url"),
-              policy: {
-                expectedRpId: this.config.webauthnRpId,
-                allowedOrigins: this.config.webauthnAllowedOrigins,
-              },
-            });
-            signerMapEntries.push({
-              signer: {
-                tag: "External",
-                values: [sig.verifierAddress, Buffer.from(verified.canonicalPublicKeyHex, "hex")],
-              },
-              signatureBytes: buildWebAuthnSignatureBytes({
-                authenticatorData: fromBase64Url(sig.webauthnAuthDataB64u, "authenticatorData"),
-                clientData: fromBase64Url(sig.webauthnClientDataB64u, "clientDataJSON"),
-                signature: Buffer.from(sig.signatureHex, "hex"),
-              }),
-            });
-          } else {
-            if (!sig.accountAddress || !sig.delegatedEntryXdr) {
-              throw new AuthorizationIntegrityError("Incomplete persisted Delegated signature");
-            }
-            const delegated = verifyDelegatedAuthEntry({
-              signedAuthEntryXdr: sig.delegatedEntryXdr,
-              expectedAccountAddress: sig.accountAddress,
-              smartAccountContractId: account.contractId,
-              expectedDelegatedAuthArgs: computedDigest.delegatedAuthArgs,
-              networkPassphrase: account.networkPassphrase,
-              currentLedger: latestLedger,
-            });
-            signerMapEntries.push({
-              signer: { tag: "Delegated", values: [sig.accountAddress] },
-              signatureBytes: Buffer.alloc(0),
-            });
-            nestedDelegatedEntries.push(delegated.entry);
-          }
+        if (sessionId) {
+          await databaseTransaction
+            .update(signingSessions)
+            .set({ lastAssembledAuthXdrs: assembledAuthEntryXdrs, updatedAt: new Date() })
+            .where(eq(signingSessions.id, sessionId));
         }
 
-        const authPayloadScVal = writeAuthPayload({
-          contextRuleIds: entryRow.contextRuleIds,
-          signers: signerMapEntries,
+        await appendAuditEvent(databaseTransaction, {
+          entityType: "SIGNING_REQUEST",
+          entityId: signingRequestId,
+          eventType: "AUTHORIZATION_ASSEMBLED",
+          actor: "system",
+          payload: {
+            sessionId: sessionId ?? null,
+            assembledCount: assembledAuthEntryXdrs.length,
+          },
         });
 
-        const signedRootEntry = withUpdatedAddressCredentials(unsigned, {
-          signatureExpirationLedger: entryRow.signatureExpirationLedger,
-          signature: authPayloadScVal,
-        });
-        assembledEntries.push(signedRootEntry);
-      }
-
-      const allAuthXdrs = [...assembledEntries, ...nestedDelegatedEntries].map((e) =>
-        Buffer.from(e.toXdr()).toString("base64"),
-      );
-
-      if (sessionId) {
-        await tx
-          .update(signingSessions)
-          .set({ lastAssembledAuthXdrs: allAuthXdrs, updatedAt: new Date() })
-          .where(eq(signingSessions.id, sessionId));
-      }
-
-      await appendAuditEvent(tx, {
-        entityType: "SIGNING_REQUEST",
-        entityId: signingRequestId,
-        eventType: "AUTHORIZATION_ASSEMBLED",
-        actor: "system",
-        payload: {
-          sessionId: sessionId ?? null,
-          assembledCount: allAuthXdrs.length,
-        },
+        return {
+          expired: false,
+          hostFunctionXdr: signingRequestRow.hostFunctionXdr,
+          assembledAuthEntryXdrs,
+          frozenContextHash: signingRequestRow.frozenContextHash,
+        };
       });
 
-      return {
-        hostFunctionXdr: reqRow.hostFunctionXdr,
-        assembledAuthEntryXdrs: allAuthXdrs,
-        frozenContextHash: reqRow.frozenContextHash,
-      };
-    });
+    if (assemblyTransactionResult.expired) {
+      if (assemblyTransactionResult.shouldPersistExpiration) {
+        await this.markRequestExpiredCommitted(
+          signingRequestId,
+          latestLedger,
+          assemblyTransactionResult.minExpirationLedger,
+        );
+      }
+      throw new ExpiredAuthorizationError(
+        `SigningRequest expired (minExpirationLedger=${assemblyTransactionResult.minExpirationLedger}, latestLedger=${latestLedger})`,
+      );
+    }
+
+    return {
+      hostFunctionXdr: assemblyTransactionResult.hostFunctionXdr,
+      assembledAuthEntryXdrs: assemblyTransactionResult.assembledAuthEntryXdrs,
+      frozenContextHash: assemblyTransactionResult.frozenContextHash,
+    };
   }
 
   async resimulateTransaction(
