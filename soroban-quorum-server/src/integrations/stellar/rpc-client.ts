@@ -10,6 +10,37 @@ export interface ResimulationResult {
   authEntryCount: number;
 }
 
+export interface TransactionLookupOutcome {
+  status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+  ledgerNumber: number | null;
+  errorMessage?: string;
+}
+
+/**
+ * Maps a raw Soroban RPC getTransaction response into a normalized terminal or pending outcome.
+ */
+export function parseGetTransactionResponse(
+  transactionResponse: rpc.Api.GetTransactionResponse,
+): TransactionLookupOutcome {
+  if (transactionResponse.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+    return {
+      status: "SUCCESS",
+      ledgerNumber: transactionResponse.ledger ?? null,
+    };
+  }
+  if (transactionResponse.status === rpc.Api.GetTransactionStatus.FAILED) {
+    return {
+      status: "FAILED",
+      ledgerNumber: transactionResponse.ledger ?? null,
+      errorMessage: "Transaction execution FAILED on-chain",
+    };
+  }
+  return {
+    status: "NOT_FOUND",
+    ledgerNumber: null,
+  };
+}
+
 export interface SubmissionOutcome {
   txHash: string;
   status: "SUCCESS" | "FAILED" | "TIMEOUT";
@@ -112,6 +143,14 @@ export class StellarRpcClient {
     };
   }
 
+  /**
+   * Performs a single non-blocking Soroban RPC transaction status lookup without polling.
+   */
+  async getTransactionOutcome(transactionHash: string): Promise<TransactionLookupOutcome> {
+    const transactionResponse = await this.server.getTransaction(transactionHash);
+    return parseGetTransactionResponse(transactionResponse);
+  }
+
   async sendSignedTransactionAndPoll(
     signedTxXdr: string,
     maxWaitMs = 45_000,
@@ -132,20 +171,13 @@ export class StellarRpcClient {
 
     const deadline = Date.now() + maxWaitMs;
     while (Date.now() < deadline) {
-      const txStatus = await this.server.getTransaction(sendRes.hash);
-      if (txStatus.status === rpc.Api.GetTransactionStatus.SUCCESS) {
+      const lookupOutcome = await this.getTransactionOutcome(sendRes.hash);
+      if (lookupOutcome.status === "SUCCESS" || lookupOutcome.status === "FAILED") {
         return {
           txHash: sendRes.hash,
-          status: "SUCCESS",
-          ledgerNumber: txStatus.ledger ?? null,
-        };
-      }
-      if (txStatus.status === rpc.Api.GetTransactionStatus.FAILED) {
-        return {
-          txHash: sendRes.hash,
-          status: "FAILED",
-          ledgerNumber: txStatus.ledger ?? null,
-          errorMessage: "Transaction execution FAILED on-chain",
+          status: lookupOutcome.status,
+          ledgerNumber: lookupOutcome.ledgerNumber,
+          errorMessage: lookupOutcome.errorMessage,
         };
       }
       await new Promise((resolve) => setTimeout(resolve, 1500));

@@ -19,6 +19,7 @@ import {
   signingRequests,
   signingSessions,
   smartAccounts,
+  transactionAttempts,
   verifyAuditChain,
   auditEvents,
   type DatabaseConnection,
@@ -1692,6 +1693,354 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     expect(existingAuditResponse.statusCode).toBe(200);
     expect(existingAuditResponse.json().chainIntegrity).toEqual({ valid: true });
     expect(existingAuditResponse.json().events.length).toBeGreaterThanOrEqual(1);
+
+    await application.close();
+  });
+
+  it("reconciles SUBMITTED RPC TIMEOUT attempt to EXECUTED on worker tick, closes sibling ACTIVE sessions, and preserves audit chain", async () => {
+    const rpcClient = createRpcHarness();
+    const feePayerKeypair = Keypair.random();
+    const submittedTransactionHash = "d".repeat(64);
+    let polledTransactionOutcome: Awaited<
+      ReturnType<StellarRpcClient["getTransactionOutcome"]>
+    > = {
+      status: "NOT_FOUND",
+      ledgerNumber: null,
+    };
+
+    rpcClient.sendSignedTransactionAndPoll = async () => ({
+      txHash: submittedTransactionHash,
+      status: "TIMEOUT",
+      ledgerNumber: null,
+      errorMessage: "Timed out waiting for Soroban transaction confirmation",
+    });
+    rpcClient.getTransactionOutcome = async (queriedHash) => {
+      expect(queriedHash).toBe(submittedTransactionHash);
+      return polledTransactionOutcome;
+    };
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Worker Reconciliation Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const simulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
+    const createRequestResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        smartAccountId: registeredSmartAccount.id,
+        title: "Worker Timeout Recovery Transfer",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr,
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+            label: "Signer One",
+          },
+        ],
+      },
+    });
+    expect(createRequestResponse.statusCode).toBe(201);
+    const createdRequest = createRequestResponse.json();
+    const primarySessionId = createdRequest.sessions[0].id as string;
+
+    const siblingSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/sessions`,
+      payload: { createdBy: "sibling-reviewer" },
+    });
+    expect(siblingSessionResponse.statusCode).toBe(201);
+    const siblingSessionId = siblingSessionResponse.json().sessionId as string;
+
+    const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+    const validEd25519Signature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString(
+      "hex",
+    );
+
+    const signResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: primarySessionId,
+        expectedFrozenContextHash: createdRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: validEd25519Signature,
+      },
+    });
+    expect(signResponse.statusCode).toBe(200);
+    expect(signResponse.json().status).toBe("READY");
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/assemble`,
+      payload: { sessionId: primarySessionId },
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    const assembledBody = assembleResponse.json();
+
+    const signedOuterTransactionXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair,
+      hostFunctionXdr: assembledBody.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembledBody.assembledAuthEntryXdrs,
+    });
+
+    const timeoutSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${createdRequest.id}/submit`,
+      payload: {
+        channel: "RPC",
+        sessionId: primarySessionId,
+        signedTransactionXdr: signedOuterTransactionXdr,
+      },
+    });
+    expect(timeoutSubmitResponse.statusCode).toBe(200);
+    expect(timeoutSubmitResponse.json().status).toBe("TIMEOUT");
+
+    // 1. NOT_FOUND before minExpirationLedger leaves request SUBMITTED
+    const pendingTickResult = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(pendingTickResult.reconciledExecutedRequestIds).toEqual([]);
+    expect(pendingTickResult.reconciledFailedRequestIds).toEqual([]);
+
+    const stillSubmittedResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(stillSubmittedResponse.statusCode).toBe(200);
+    expect(stillSubmittedResponse.json().status).toBe("SUBMITTED");
+    expect(
+      stillSubmittedResponse
+        .json()
+        .sessions.every((sessionRow: { status: string }) => sessionRow.status === "ACTIVE"),
+    ).toBe(true);
+
+    // 2. Subsequent RPC SUCCESS reconciles request to EXECUTED and closes sessions
+    polledTransactionOutcome = {
+      status: "SUCCESS",
+      ledgerNumber: 100_088,
+    };
+    const executedTickResult = await runWorkerTick({ db: conn.db, rpcClient });
+    expect(executedTickResult.reconciledExecutedRequestIds).toEqual([createdRequest.id]);
+    expect(executedTickResult.reconciledFailedRequestIds).toEqual([]);
+
+    const reconciledDetailResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${createdRequest.id}`,
+    });
+    expect(reconciledDetailResponse.statusCode).toBe(200);
+    const reconciledDetail = reconciledDetailResponse.json();
+    expect(reconciledDetail.status).toBe("EXECUTED");
+    expect(reconciledDetail.attempts[0].status).toBe("SUCCESS");
+    expect(reconciledDetail.attempts[0].ledgerNumber).toBe(100_088);
+
+    const primarySessionAfterReconcile = reconciledDetail.sessions.find(
+      (sessionRow: { id: string }) => sessionRow.id === primarySessionId,
+    );
+    const siblingSessionAfterReconcile = reconciledDetail.sessions.find(
+      (sessionRow: { id: string }) => sessionRow.id === siblingSessionId,
+    );
+    expect(primarySessionAfterReconcile?.status).toBe("COMPLETED");
+    expect(primarySessionAfterReconcile?.closedAt).not.toBeNull();
+    expect(siblingSessionAfterReconcile?.status).toBe("CLOSED");
+    expect(siblingSessionAfterReconcile?.closedAt).not.toBeNull();
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const reconciledAuditEvent = allAuditEvents.find(
+      (auditEvent) =>
+        auditEvent.entityId === createdRequest.id &&
+        auditEvent.eventType === "SIGNING_REQUEST_RECONCILED_EXECUTED",
+    );
+    expect(reconciledAuditEvent?.actor).toBe("worker");
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("reconciles SUBMITTED RPC attempts to FAILED on RPC FAILED or NOT_FOUND past expiration and skips RELAYER attempts without txHash", async () => {
+    const rpcClient = createRpcHarness();
+    const feePayerKeypair = Keypair.random();
+    const failedOnChainTxHash = "e".repeat(64);
+    const expiredNotFoundTxHash = "f".repeat(64);
+    const polledHashes: string[] = [];
+
+    rpcClient.getTransactionOutcome = async (transactionHash) => {
+      polledHashes.push(transactionHash);
+      if (transactionHash === failedOnChainTxHash) {
+        return {
+          status: "FAILED",
+          ledgerNumber: 100_091,
+          errorMessage: "Transaction execution FAILED on-chain",
+        };
+      }
+      return {
+        status: "NOT_FOUND",
+        ledgerNumber: null,
+      };
+    };
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const accountRegistrationResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Worker Failure Reconciliation Vault" },
+    });
+    expect(accountRegistrationResponse.statusCode).toBe(201);
+    const registeredSmartAccount = accountRegistrationResponse.json();
+
+    const createReadyAndSubmittedRequest = async (params: {
+      title: string;
+      expirationLedger: number;
+      submissionChannel: "RPC" | "RELAYER";
+      attemptStatus: "SUBMITTED" | "TIMEOUT";
+      txHash: string | null;
+    }): Promise<{ requestId: string; attemptId: string }> => {
+      const simulatedTransactionXdr = buildSimulatedTxXdr(
+        SAMPLE_ACCOUNT_C,
+        params.expirationLedger,
+        "transfer",
+      );
+      const createResponse = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        payload: {
+          smartAccountId: registeredSmartAccount.id,
+          title: params.title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr,
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: ed25519PublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(createResponse.statusCode).toBe(201);
+      const createdRequest = createResponse.json();
+
+      const authorizationDigest = Buffer.from(createdRequest.entries[0].authDigestHex, "hex");
+      const validSignature = Buffer.from(ed25519Keypair.sign(authorizationDigest)).toString("hex");
+      const signResponse = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${createdRequest.id}/signatures`,
+        payload: {
+          signerType: "ED25519_EXTERNAL",
+          sessionId: createdRequest.sessions[0].id,
+          expectedFrozenContextHash: createdRequest.frozenContextHash,
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: ed25519PublicKeyHex,
+          signatureHex: validSignature,
+        },
+      });
+      expect(signResponse.statusCode).toBe(200);
+
+      const attemptId = crypto.randomUUID();
+      const attemptTimestamp = new Date();
+      await conn.db
+        .update(signingRequests)
+        .set({ status: "SUBMITTED", updatedAt: attemptTimestamp })
+        .where(eq(signingRequests.id, createdRequest.id));
+
+      await conn.db.insert(transactionAttempts).values({
+        id: attemptId,
+        signingRequestId: createdRequest.id,
+        sessionId: createdRequest.sessions[0].id,
+        submissionChannel: params.submissionChannel,
+        status: params.attemptStatus,
+        feePayerAddress:
+          params.submissionChannel === "RPC" ? feePayerKeypair.publicKey() : null,
+        assembledTxXdr: null,
+        txHash: params.txHash,
+        ledgerNumber: null,
+        errorMessage: null,
+        createdAt: attemptTimestamp,
+        updatedAt: attemptTimestamp,
+      });
+
+      return { requestId: createdRequest.id as string, attemptId };
+    };
+
+    const failedRpcRecord = await createReadyAndSubmittedRequest({
+      title: "RPC Failed On-Chain Request",
+      expirationLedger: 100_500,
+      submissionChannel: "RPC",
+      attemptStatus: "TIMEOUT",
+      txHash: failedOnChainTxHash,
+    });
+    const expiredNotFoundRecord = await createReadyAndSubmittedRequest({
+      title: "RPC Dropped Past Expiration Request",
+      expirationLedger: 100_300,
+      submissionChannel: "RPC",
+      attemptStatus: "TIMEOUT",
+      txHash: expiredNotFoundTxHash,
+    });
+    const relayerPendingRecord = await createReadyAndSubmittedRequest({
+      title: "Relayer Pending Without TxHash",
+      expirationLedger: 100_600,
+      submissionChannel: "RELAYER",
+      attemptStatus: "SUBMITTED",
+      txHash: null,
+    });
+
+    // Advance ledger past expiredNotFoundRecord.minExpirationLedger (100_300)
+    currentLedger = 100_300;
+    const workerTickResult = await runWorkerTick({ db: conn.db, rpcClient });
+
+    expect(polledHashes.sort()).toEqual([failedOnChainTxHash, expiredNotFoundTxHash].sort());
+    expect(workerTickResult.reconciledExecutedRequestIds).toEqual([]);
+    expect(workerTickResult.reconciledFailedRequestIds.sort()).toEqual(
+      [failedRpcRecord.requestId, expiredNotFoundRecord.requestId].sort(),
+    );
+
+    const [failedRequestDetail, expiredRequestDetail, relayerRequestDetail] = await Promise.all([
+      application.inject({ method: "GET", url: `/v1/signing-requests/${failedRpcRecord.requestId}` }),
+      application.inject({
+        method: "GET",
+        url: `/v1/signing-requests/${expiredNotFoundRecord.requestId}`,
+      }),
+      application.inject({
+        method: "GET",
+        url: `/v1/signing-requests/${relayerPendingRecord.requestId}`,
+      }),
+    ]);
+
+    expect(failedRequestDetail.json().status).toBe("FAILED");
+    expect(failedRequestDetail.json().attempts[0].status).toBe("FAILED");
+    expect(failedRequestDetail.json().attempts[0].ledgerNumber).toBe(100_091);
+
+    expect(expiredRequestDetail.json().status).toBe("FAILED");
+    expect(expiredRequestDetail.json().attempts[0].status).toBe("FAILED");
+    expect(expiredRequestDetail.json().attempts[0].errorMessage).toContain("not found on-chain");
+
+    expect(relayerRequestDetail.json().status).toBe("SUBMITTED");
+    expect(relayerRequestDetail.json().attempts[0].status).toBe("SUBMITTED");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    const failureAuditEvents = allAuditEvents.filter(
+      (auditEvent) => auditEvent.eventType === "SIGNING_REQUEST_RECONCILED_FAILED",
+    );
+    expect(failureAuditEvents).toHaveLength(2);
+    expect(failureAuditEvents.every((auditEvent) => auditEvent.actor === "worker")).toBe(true);
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
 
     await application.close();
   });
