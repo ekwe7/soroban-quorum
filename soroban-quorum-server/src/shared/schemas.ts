@@ -64,6 +64,18 @@ export const registerSmartAccountSchema = z.object({
   authDigestSchemeOverride: z.enum(["legacy-concat", "preimage-v1"]).optional(),
 });
 
+export const updateSmartAccountSchema = z
+  .object({
+    label: z.string().trim().min(1).max(120).optional(),
+    authDigestSchemeOverride: z.enum(["legacy-concat", "preimage-v1"]).nullable().optional(),
+  })
+  .refine(
+    (payload) => payload.label !== undefined || payload.authDigestSchemeOverride !== undefined,
+    {
+      message: "Provide at least one field to update: label or authDigestSchemeOverride",
+    },
+  );
+
 export const createSigningRequestSchema = z
   .object({
     smartAccountId: z.string().uuid(),
