@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { loadConfig, redactConfigForLogs } from "../../src/config/index.js";
+import { buildApp } from "../../src/app.js";
+import {
+  loadConfig,
+  parseCommaSeparatedList,
+  redactConfigForLogs,
+} from "../../src/config/index.js";
+import type { QuorumDb } from "../../src/database/index.js";
+import type { StellarRpcClient } from "../../src/integrations/stellar/index.js";
 import {
   extractBearerToken,
   resolveAuthenticatedActorHeader,
@@ -78,5 +85,103 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
     expect(resolveAuthenticatedActorHeader("   ")).toBeUndefined();
     expect(resolveAuthenticatedActorHeader(undefined)).toBeUndefined();
     expect(resolveAuthenticatedActorHeader("x".repeat(200))).toHaveLength(128);
+  });
+
+  it("parses, deduplicates, and validates multi-origin CORS_ORIGIN configuration", () => {
+    expect(parseCommaSeparatedList(" http://localhost:5173 , , https://quorum.internal , http://localhost:5173 ")).toEqual([
+      "http://localhost:5173",
+      "https://quorum.internal",
+    ]);
+
+    const defaultConfig = loadConfig({});
+    expect(defaultConfig.corsOrigins).toEqual(["http://localhost:5173"]);
+
+    const multiOriginConfig = loadConfig({
+      CORS_ORIGIN: " http://localhost:5173 , https://quorum.internal , http://localhost:5173 ",
+    });
+    expect(multiOriginConfig.corsOrigins).toEqual([
+      "http://localhost:5173",
+      "https://quorum.internal",
+    ]);
+    expect(redactConfigForLogs(multiOriginConfig).corsOrigins).toEqual([
+      "http://localhost:5173",
+      "https://quorum.internal",
+    ]);
+
+    const wildcardConfig = loadConfig({ CORS_ORIGIN: " * " });
+    expect(wildcardConfig.corsOrigins).toEqual(["*"]);
+
+    expect(() => loadConfig({ CORS_ORIGIN: "" })).toThrow(/CORS_ORIGIN/);
+    expect(() => loadConfig({ CORS_ORIGIN: " , , " })).toThrow(/CORS_ORIGIN/);
+    expect(() => loadConfig({ CORS_ORIGIN: "not-a-url" })).toThrow(/Invalid CORS_ORIGIN entry/);
+    expect(() => loadConfig({ CORS_ORIGIN: "ftp://quorum.internal" })).toThrow(
+      /Invalid CORS_ORIGIN entry/,
+    );
+    expect(() => loadConfig({ CORS_ORIGIN: "https://quorum.internal/path" })).toThrow(
+      /Invalid CORS_ORIGIN entry/,
+    );
+    expect(() => loadConfig({ CORS_ORIGIN: "*,http://localhost:5173" })).toThrow(
+      /cannot mix wildcard/,
+    );
+  });
+
+  it("enforces multi-origin CORS allowlist headers in Fastify while withholding unlisted origins", async () => {
+    const multiOriginConfig = loadConfig({
+      CORS_ORIGIN: "http://localhost:5173,https://quorum.internal",
+    });
+    const stubDatabase = {} as QuorumDb;
+    const stubRpcClient = {} as StellarRpcClient;
+
+    const application = await buildApp({
+      config: multiOriginConfig,
+      db: stubDatabase,
+      rpcClient: stubRpcClient,
+    });
+
+    const firstAllowedResponse = await application.inject({
+      method: "GET",
+      url: "/health",
+      headers: { origin: "http://localhost:5173" },
+    });
+    expect(firstAllowedResponse.statusCode).toBe(200);
+    expect(firstAllowedResponse.headers["access-control-allow-origin"]).toBe(
+      "http://localhost:5173",
+    );
+
+    const secondAllowedResponse = await application.inject({
+      method: "GET",
+      url: "/health",
+      headers: { origin: "https://quorum.internal" },
+    });
+    expect(secondAllowedResponse.statusCode).toBe(200);
+    expect(secondAllowedResponse.headers["access-control-allow-origin"]).toBe(
+      "https://quorum.internal",
+    );
+
+    const disallowedOriginResponse = await application.inject({
+      method: "GET",
+      url: "/health",
+      headers: { origin: "https://evil.example" },
+    });
+    expect(disallowedOriginResponse.statusCode).toBe(200);
+    expect(disallowedOriginResponse.headers["access-control-allow-origin"]).toBeUndefined();
+
+    await application.close();
+
+    const wildcardApplication = await buildApp({
+      config: loadConfig({ CORS_ORIGIN: "*" }),
+      db: stubDatabase,
+      rpcClient: stubRpcClient,
+    });
+    const wildcardOriginResponse = await wildcardApplication.inject({
+      method: "GET",
+      url: "/health",
+      headers: { origin: "https://preview.example" },
+    });
+    expect(wildcardOriginResponse.statusCode).toBe(200);
+    expect(wildcardOriginResponse.headers["access-control-allow-origin"]).toBe(
+      "https://preview.example",
+    );
+    await wildcardApplication.close();
   });
 });

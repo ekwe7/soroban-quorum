@@ -27,7 +27,10 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   });
 
   await app.register(cors, {
-    origin: opts.config.corsOrigin,
+    origin:
+      opts.config.corsOrigins.length === 1 && opts.config.corsOrigins[0] === "*"
+        ? true
+        : opts.config.corsOrigins,
   });
 
   app.setErrorHandler((error, _req, reply) => {

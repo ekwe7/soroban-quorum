@@ -17,6 +17,35 @@ function loadServerDotenv(): void {
   }
 }
 
+/**
+ * Parses a comma-separated configuration string into trimmed, non-empty, deduplicated values.
+ */
+export function parseCommaSeparatedList(rawValue: string): string[] {
+  const uniqueValues: string[] = [];
+  const seenValues = new Set<string>();
+  for (const rawEntry of rawValue.split(",")) {
+    const trimmedEntry = rawEntry.trim();
+    if (trimmedEntry.length === 0 || seenValues.has(trimmedEntry)) {
+      continue;
+    }
+    seenValues.add(trimmedEntry);
+    uniqueValues.push(trimmedEntry);
+  }
+  return uniqueValues;
+}
+
+function isValidHttpOrigin(originCandidate: string): boolean {
+  try {
+    const parsedUrl = new URL(originCandidate);
+    return (
+      (parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:") &&
+      parsedUrl.origin === originCandidate
+    );
+  } catch {
+    return false;
+  }
+}
+
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   PORT: z.coerce.number().int().min(1).max(65535).default(3001),
@@ -66,6 +95,31 @@ const envSchema = z.object({
     .default("false")
     .transform((rawFlag) => rawFlag === "true"),
 }).superRefine((parsedEnvironment, refinementContext) => {
+  const parsedCorsOrigins = parseCommaSeparatedList(parsedEnvironment.CORS_ORIGIN);
+  if (parsedCorsOrigins.length === 0) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["CORS_ORIGIN"],
+      message: "CORS_ORIGIN must include at least one valid origin or '*'",
+    });
+  } else if (parsedCorsOrigins.includes("*") && parsedCorsOrigins.length > 1) {
+    refinementContext.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["CORS_ORIGIN"],
+      message: "CORS_ORIGIN cannot mix wildcard '*' with explicit origins",
+    });
+  } else {
+    for (const originEntry of parsedCorsOrigins) {
+      if (originEntry !== "*" && !isValidHttpOrigin(originEntry)) {
+        refinementContext.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["CORS_ORIGIN"],
+          message: `Invalid CORS_ORIGIN entry "${originEntry}": expected http(s) origin without path`,
+        });
+      }
+    }
+  }
+
   if (
     parsedEnvironment.NODE_ENV === "production" &&
     !parsedEnvironment.OPERATOR_API_TOKEN &&
@@ -85,7 +139,7 @@ export interface QuorumConfig {
   port: number;
   host: string;
   logLevel: "fatal" | "error" | "warn" | "info" | "debug" | "trace";
-  corsOrigin: string;
+  corsOrigins: string[];
   databaseUrl: string;
   stellarNetworkPassphrase: string;
   sorobanRpcUrl: string;
@@ -113,16 +167,15 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   const raw = parsed.data;
-  const allowedOrigins = raw.WEBAUTHN_ALLOWED_ORIGINS.split(",")
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
+  const corsOrigins = parseCommaSeparatedList(raw.CORS_ORIGIN);
+  const allowedOrigins = parseCommaSeparatedList(raw.WEBAUTHN_ALLOWED_ORIGINS);
 
   return {
     nodeEnv: raw.NODE_ENV,
     port: raw.PORT,
     host: raw.HOST,
     logLevel: raw.LOG_LEVEL,
-    corsOrigin: raw.CORS_ORIGIN,
+    corsOrigins,
     databaseUrl: raw.DATABASE_URL,
     stellarNetworkPassphrase: raw.STELLAR_NETWORK_PASSPHRASE,
     sorobanRpcUrl: raw.SOROBAN_RPC_URL,
@@ -154,7 +207,7 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     port: config.port,
     host: config.host,
     logLevel: config.logLevel,
-    corsOrigin: config.corsOrigin,
+    corsOrigins: config.corsOrigins,
     databaseUrl: redactDatabaseUrl(config.databaseUrl),
     stellarNetworkPassphrase: config.stellarNetworkPassphrase,
     sorobanRpcUrl: config.sorobanRpcUrl,
