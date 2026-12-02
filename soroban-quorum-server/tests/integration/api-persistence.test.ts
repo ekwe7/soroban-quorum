@@ -3404,4 +3404,262 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("paginates, filters, and bounds GET /v1/smart-accounts, GET /v1/signing-requests, and GET /v1/signing-requests/:id/audit", async () => {
+    const rpcClient = createMockRpcForPagination();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    function createMockRpcForPagination(): StellarRpcClient {
+      return createRpcHarness();
+    }
+
+    const firstAccountContractId = StrKey.encodeContract(Buffer.alloc(32, 0x71));
+    const secondAccountContractId = StrKey.encodeContract(Buffer.alloc(32, 0x72));
+    const thirdAccountContractId = StrKey.encodeContract(Buffer.alloc(32, 0x73));
+
+    const firstAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: firstAccountContractId, label: "Alpha Treasury 100%" },
+    });
+    const secondAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: secondAccountContractId, label: "Beta Operations" },
+    });
+    const thirdAccountResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: thirdAccountContractId, label: "Gamma Treasury Reserve" },
+    });
+    expect(firstAccountResponse.statusCode).toBe(201);
+    expect(secondAccountResponse.statusCode).toBe(201);
+    expect(thirdAccountResponse.statusCode).toBe(201);
+
+    const firstAccount = firstAccountResponse.json() as { id: string };
+    const secondAccount = secondAccountResponse.json() as { id: string };
+
+    // 1. Smart accounts pagination and search (including literal % wildcard escaping)
+    const pagedAccountsResponse = await application.inject({
+      method: "GET",
+      url: "/v1/smart-accounts?limit=2&offset=0",
+    });
+    expect(pagedAccountsResponse.statusCode).toBe(200);
+    const pagedAccountsBody = pagedAccountsResponse.json() as {
+      accounts: Array<{ id: string; label: string }>;
+      total: number;
+      limit: number;
+      offset: number;
+    };
+    expect(pagedAccountsBody.total).toBe(3);
+    expect(pagedAccountsBody.limit).toBe(2);
+    expect(pagedAccountsBody.offset).toBe(0);
+    expect(pagedAccountsBody.accounts).toHaveLength(2);
+
+    const searchTreasuryResponse = await application.inject({
+      method: "GET",
+      url: "/v1/smart-accounts?search=Treasury&limit=5&offset=0",
+    });
+    expect(searchTreasuryResponse.statusCode).toBe(200);
+    const searchTreasuryBody = searchTreasuryResponse.json() as {
+      accounts: Array<{ label: string }>;
+      total: number;
+    };
+    expect(searchTreasuryBody.total).toBe(2);
+    expect(searchTreasuryBody.accounts).toHaveLength(2);
+
+    const escapedPercentResponse = await application.inject({
+      method: "GET",
+      url: "/v1/smart-accounts?search=100%25",
+    });
+    expect(escapedPercentResponse.statusCode).toBe(200);
+    const escapedPercentBody = escapedPercentResponse.json() as {
+      accounts: Array<{ label: string }>;
+      total: number;
+    };
+    expect(escapedPercentBody.total).toBe(1);
+    expect(escapedPercentBody.accounts[0]?.label).toBe("Alpha Treasury 100%");
+
+    // 2. Seed signing requests across accounts & statuses
+    const signerKeypair = Keypair.random();
+    const signerPublicKeyHex = Buffer.from(signerKeypair.rawPublicKey()).toString("hex");
+
+    const createRequestForAccount = async (
+      smartAccountId: string,
+      contractId: string,
+      title: string,
+      expirationLedger: number,
+    ) => {
+      const response = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        payload: {
+          smartAccountId,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(contractId, expirationLedger),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: signerPublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json() as {
+        id: string;
+        frozenContextHash: string;
+        entries: Array<{ authDigestHex: string }>;
+      };
+    };
+
+    const openRequest = await createRequestForAccount(
+      firstAccount.id,
+      firstAccountContractId,
+      "Payroll Batch Alpha",
+      currentLedger + 400,
+    );
+    const readyRequest = await createRequestForAccount(
+      firstAccount.id,
+      firstAccountContractId,
+      "Vendor Settlement Alpha",
+      currentLedger + 450,
+    );
+    const cancelledRequest = await createRequestForAccount(
+      secondAccount.id,
+      secondAccountContractId,
+      "Operations Transfer Beta",
+      currentLedger + 500,
+    );
+
+    // Transition readyRequest -> READY (and verify scoped verifiedSignatureCount)
+    const rawSignature = signerKeypair.sign(
+      Buffer.from(readyRequest.entries[0]!.authDigestHex, "hex"),
+    );
+    const signResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: signerPublicKeyHex,
+        signatureHex: Buffer.from(rawSignature).toString("hex"),
+        expectedFrozenContextHash: readyRequest.frozenContextHash,
+      },
+    });
+    expect(signResponse.statusCode).toBe(200);
+
+    // Transition cancelledRequest -> CANCELLED
+    const cancelResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${cancelledRequest.id}/cancel`,
+      payload: { reason: "Pagination filter test cancel" },
+    });
+    expect(cancelResponse.statusCode).toBe(200);
+
+    // Filter by status=OPEN, smartAccountId, search, and pagination
+    const openOnlyResponse = await application.inject({
+      method: "GET",
+      url: "/v1/signing-requests?status=OPEN&limit=10&offset=0",
+    });
+    expect(openOnlyResponse.statusCode).toBe(200);
+    const openOnlyBody = openOnlyResponse.json() as {
+      requests: Array<{ id: string; status: string; verifiedSignatureCount: number }>;
+      total: number;
+      limit: number;
+      offset: number;
+    };
+    expect(openOnlyBody.total).toBe(1);
+    expect(openOnlyBody.limit).toBe(10);
+    expect(openOnlyBody.offset).toBe(0);
+    expect(openOnlyBody.requests[0]?.id).toBe(openRequest.id);
+    expect(openOnlyBody.requests[0]?.verifiedSignatureCount).toBe(0);
+
+    const readyOnlyResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests?status=READY&smartAccountId=${firstAccount.id}&search=Vendor`,
+    });
+    expect(readyOnlyResponse.statusCode).toBe(200);
+    const readyOnlyBody = readyOnlyResponse.json() as {
+      requests: Array<{ id: string; verifiedSignatureCount: number }>;
+      total: number;
+    };
+    expect(readyOnlyBody.total).toBe(1);
+    expect(readyOnlyBody.requests[0]?.id).toBe(readyRequest.id);
+    expect(readyOnlyBody.requests[0]?.verifiedSignatureCount).toBe(1);
+
+    const pagedRequestsResponse = await application.inject({
+      method: "GET",
+      url: "/v1/signing-requests?limit=2&offset=1",
+    });
+    expect(pagedRequestsResponse.statusCode).toBe(200);
+    const pagedRequestsBody = pagedRequestsResponse.json() as {
+      requests: Array<{ id: string }>;
+      total: number;
+      limit: number;
+      offset: number;
+    };
+    expect(pagedRequestsBody.total).toBe(3);
+    expect(pagedRequestsBody.limit).toBe(2);
+    expect(pagedRequestsBody.offset).toBe(1);
+    expect(pagedRequestsBody.requests).toHaveLength(2);
+
+    // 3. Paginated GET /v1/signing-requests/:id/audit
+    const auditPageOneResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${readyRequest.id}/audit?limit=1&offset=0`,
+    });
+    expect(auditPageOneResponse.statusCode).toBe(200);
+    const auditPageOneBody = auditPageOneResponse.json() as {
+      chainValid: boolean;
+      chainIntegrity: { valid: boolean };
+      total: number;
+      limit: number;
+      offset: number;
+      events: Array<{ seq: number }>;
+    };
+    expect(auditPageOneBody.chainValid).toBe(true);
+    expect(auditPageOneBody.chainIntegrity.valid).toBe(true);
+    expect(auditPageOneBody.total).toBeGreaterThanOrEqual(2);
+    expect(auditPageOneBody.limit).toBe(1);
+    expect(auditPageOneBody.offset).toBe(0);
+    expect(auditPageOneBody.events).toHaveLength(1);
+
+    const auditPageTwoResponse = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${readyRequest.id}/audit?limit=1&offset=1`,
+    });
+    expect(auditPageTwoResponse.statusCode).toBe(200);
+    const auditPageTwoBody = auditPageTwoResponse.json() as {
+      events: Array<{ seq: number }>;
+    };
+    expect(auditPageTwoBody.events).toHaveLength(1);
+    expect(auditPageTwoBody.events[0]?.seq).toBeGreaterThan(auditPageOneBody.events[0]!.seq);
+
+    // 4. Invalid query parameters return 400 VALIDATION_ERROR
+    for (const invalidUrl of [
+      "/v1/smart-accounts?limit=0",
+      "/v1/smart-accounts?limit=999",
+      "/v1/smart-accounts?offset=-1",
+      "/v1/signing-requests?limit=0",
+      "/v1/signing-requests?limit=999",
+      "/v1/signing-requests?offset=-1",
+      "/v1/signing-requests?status=NOT_A_STATUS",
+      "/v1/signing-requests?smartAccountId=not-a-uuid",
+      `/v1/signing-requests/${readyRequest.id}/audit?limit=0`,
+      `/v1/signing-requests/${readyRequest.id}/audit?limit=500`,
+      `/v1/signing-requests/${readyRequest.id}/audit?offset=-1`,
+    ]) {
+      const invalidResponse = await application.inject({ method: "GET", url: invalidUrl });
+      expect(invalidResponse.statusCode).toBe(400);
+      expect((invalidResponse.json() as { error: { code: string } }).error.code).toBe(
+        "VALIDATION_ERROR",
+      );
+    }
+
+    await application.close();
+  });
 });

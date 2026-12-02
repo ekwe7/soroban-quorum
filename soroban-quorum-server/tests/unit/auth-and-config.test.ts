@@ -13,6 +13,12 @@ import {
   verifyBearerTokenConstantTime,
 } from "../../src/middleware/auth.js";
 import { buildPublicRuntimeConfig, sanitizePublicRpcUrl } from "../../src/routes/health.js";
+import {
+  escapeLikePattern,
+  getAuditTrailQuerySchema,
+  listSigningRequestsQuerySchema,
+  listSmartAccountsQuerySchema,
+} from "../../src/shared/schemas.js";
 
 describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
   it("fails closed in production when neither OPERATOR_API_TOKEN nor ALLOW_UNAUTHENTICATED_PROXY_MODE is set", () => {
@@ -234,5 +240,42 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
     expect(serializedPublicConfig).not.toContain("relayer.internal.example.org");
     expect(serializedPublicConfig).not.toContain("relayer-secret-api-key-999");
     expect(serializedPublicConfig).not.toContain("operator-secret-bearer-token-2026");
+  });
+
+  it("escapes SQL LIKE wildcards and validates list and audit pagination query schemas", () => {
+    expect(escapeLikePattern("100%_treasury\\vault")).toBe("100\\%\\_treasury\\\\vault");
+
+    expect(listSmartAccountsQuerySchema.parse({})).toEqual({
+      limit: 50,
+      offset: 0,
+      search: undefined,
+    });
+    expect(listSmartAccountsQuerySchema.parse({ search: "   ", limit: "25", offset: "10" })).toEqual({
+      limit: 25,
+      offset: 10,
+      search: undefined,
+    });
+    expect(listSmartAccountsQuerySchema.safeParse({ limit: "0" }).success).toBe(false);
+    expect(listSmartAccountsQuerySchema.safeParse({ limit: "101" }).success).toBe(false);
+    expect(listSmartAccountsQuerySchema.safeParse({ offset: "-1" }).success).toBe(false);
+
+    expect(
+      listSigningRequestsQuerySchema.safeParse({
+        status: "OPEN",
+        smartAccountId: "not-a-uuid",
+      }).success,
+    ).toBe(false);
+    expect(
+      listSigningRequestsQuerySchema.safeParse({
+        status: "UNKNOWN_STATUS",
+      }).success,
+    ).toBe(false);
+
+    expect(getAuditTrailQuerySchema.parse({})).toEqual({
+      limit: 100,
+      offset: 0,
+    });
+    expect(getAuditTrailQuerySchema.safeParse({ limit: "201" }).success).toBe(false);
+    expect(getAuditTrailQuerySchema.safeParse({ offset: "-5" }).success).toBe(false);
   });
 });
