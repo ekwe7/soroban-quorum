@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { useNodeStatus } from "../../context/NodeStatusContext";
+import { LedgerStatusBar } from "./LedgerStatusBar";
 
 interface NavigationItem {
   path: string;
@@ -11,12 +13,13 @@ const PRIMARY_NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { path: "/", label: "Overview", end: true },
   { path: "/accounts", label: "Smart Accounts" },
   { path: "/requests", label: "Signing Requests" },
-  { path: "/settings", label: "Settings & Network" },
+  { path: "/settings", label: "Settings" },
 ];
 
 export function AppShell() {
   const [isMobileNavigationOpen, setIsMobileNavigationOpen] = useState(false);
   const currentLocation = useLocation();
+  const { isNodeDegraded, isChecking, errorMessage, refreshNodeStatus } = useNodeStatus();
 
   useEffect(() => {
     setIsMobileNavigationOpen(false);
@@ -58,14 +61,13 @@ export function AppShell() {
       <aside
         id="primary-navigation-rail"
         className={isMobileNavigationOpen ? "left-rail left-rail--open" : "left-rail"}
-        aria-label="Primary navigation"
       >
         <div className="left-rail-brand">
           <strong className="text-section-title">Soroban Quorum</strong>
           <span className="text-meta">Async Co-Signing Console</span>
         </div>
 
-        <nav className="left-rail-nav">
+        <nav className="left-rail-nav" aria-label="Primary">
           {PRIMARY_NAVIGATION_ITEMS.map((navigationItem) => (
             <NavLink
               key={navigationItem.path}
@@ -80,27 +82,35 @@ export function AppShell() {
       </aside>
 
       <div className="app-main-column">
-        <header className="top-status-bar">
-          <div className="top-status-group">
-            <button
-              type="button"
-              className="btn btn-ghost rail-toggle-button"
-              aria-expanded={isMobileNavigationOpen}
-              aria-controls="primary-navigation-rail"
-              aria-label="Toggle navigation menu"
-              onClick={() => setIsMobileNavigationOpen((previousState) => !previousState)}
-            >
-              Menu
-            </button>
-            <span className="status-badge status-badge--open">Phase 1 Shell</span>
-          </div>
-
-          <div className="top-status-group">
-            <span className="text-meta text-mono-code">Route: {currentLocation.pathname}</span>
-          </div>
-        </header>
+        <LedgerStatusBar
+          isMobileNavigationOpen={isMobileNavigationOpen}
+          onToggleMobileNavigation={() =>
+            setIsMobileNavigationOpen((previousOpenState) => !previousOpenState)
+          }
+        />
 
         <main id="main-content" className="main-canvas">
+          {isNodeDegraded && (
+            <div className="banner banner--danger node-degraded-banner" role="alert">
+              <div className="node-degraded-message">
+                <strong>Coordinator or Stellar RPC Unavailable (503)</strong>
+                <span className="text-body">
+                  {errorMessage ??
+                    "Readiness checks failed. Write actions are disabled until connectivity recovers."}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => void refreshNodeStatus()}
+                disabled={isChecking}
+              >
+                {isChecking && <span className="btn-spinner" aria-hidden="true" />}
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
+
           <Outlet />
         </main>
       </div>
@@ -182,30 +192,22 @@ const APP_SHELL_STYLES = `
   flex-direction: column;
 }
 
-.top-status-bar {
-  height: var(--topbar-height);
-  flex-shrink: 0;
-  background-color: var(--bg-surface);
-  border-bottom: 1px solid var(--border-default);
-  padding: 0 var(--space-6);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-4);
-}
-
-.top-status-group {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
 .main-canvas {
   width: 100%;
   max-width: var(--canvas-max-width);
   margin: 0 auto;
   padding: var(--space-6);
+}
+
+.node-degraded-banner {
+  margin-bottom: var(--space-5);
+  align-items: center;
+}
+
+.node-degraded-message {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
 }
 
 /* 12-Column Grid & Detail Splits */
@@ -490,64 +492,6 @@ const APP_SHELL_STYLES = `
   font-variant-numeric: tabular-nums;
 }
 
-.xdr-well {
-  margin: 0;
-  padding: var(--space-3);
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-control);
-  font-family: var(--font-mono);
-  font-size: var(--text-mono-code-size);
-  line-height: var(--text-mono-code-line);
-  color: var(--text-primary);
-  overflow-x: auto;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-  max-height: 280px;
-}
-
-.modal-backdrop,
-.drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  background-color: rgba(15, 23, 42, 0.5);
-  z-index: var(--z-backdrop);
-  display: flex;
-}
-
-.modal-backdrop {
-  align-items: center;
-  justify-content: center;
-  padding: var(--space-4);
-}
-
-.modal-dialog {
-  width: 100%;
-  max-width: 560px;
-  min-width: 0;
-  background-color: var(--bg-surface);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-card);
-  padding: var(--space-6);
-  z-index: var(--z-modal);
-}
-
-.drawer-backdrop {
-  justify-content: flex-end;
-}
-
-.drawer-panel {
-  width: 100%;
-  max-width: 540px;
-  height: 100%;
-  background-color: var(--bg-surface);
-  border-left: 1px solid var(--border-default);
-  padding: var(--space-6);
-  overflow-y: auto;
-  z-index: var(--z-modal);
-}
-
 .skeleton {
   background-color: var(--bg-subtle);
   border: 1px solid var(--border-default);
@@ -631,10 +575,6 @@ const APP_SHELL_STYLES = `
 }
 
 @media (max-width: 767px) {
-  .top-status-bar {
-    padding: 0 var(--space-4);
-  }
-
   .main-canvas {
     padding: var(--space-4);
   }
