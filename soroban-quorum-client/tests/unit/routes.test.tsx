@@ -14,7 +14,7 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
   { initialPath: "/accounts", expectedHeading: "Smart Accounts" },
   {
     initialPath: "/accounts/acc-123",
-    expectedHeading: "Smart Account Detail",
+    expectedHeading: "Invalid SmartAccount ID",
     expectedParamValue: "acc-123",
   },
   { initialPath: "/requests", expectedHeading: "Signing Requests" },
