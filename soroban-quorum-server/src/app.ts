@@ -64,7 +64,13 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
 
   const operatorAuthHook = createOperatorAuthHook(opts.config);
 
-  await app.register(createHealthRoutes({ db: opts.db, rpcClient: opts.rpcClient }));
+  await app.register(
+    createHealthRoutes({
+      config: opts.config,
+      db: opts.db,
+      rpcClient: opts.rpcClient,
+    }),
+  );
   await app.register(createSmartAccountRoutes(service, operatorAuthHook));
   await app.register(createSigningRequestRoutes(service, operatorAuthHook));
 

@@ -12,6 +12,7 @@ import {
   resolveAuthenticatedActorHeader,
   verifyBearerTokenConstantTime,
 } from "../../src/middleware/auth.js";
+import { buildPublicRuntimeConfig, sanitizePublicRpcUrl } from "../../src/routes/health.js";
 
 describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
   it("fails closed in production when neither OPERATOR_API_TOKEN nor ALLOW_UNAUTHENTICATED_PROXY_MODE is set", () => {
@@ -183,5 +184,55 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       "https://preview.example",
     );
     await wildcardApplication.close();
+  });
+
+  it("sanitizes RPC URLs and builds strictly allow-listed PublicRuntimeConfigDto objects", () => {
+    expect(sanitizePublicRpcUrl("https://soroban-testnet.stellar.org")).toBe(
+      "https://soroban-testnet.stellar.org",
+    );
+    expect(
+      sanitizePublicRpcUrl(
+        "https://rpcuser:rpcsecret@rpc.example.org:8443/soroban/v1?apiKey=secret-query-token#frag",
+      ),
+    ).toBe("https://rpc.example.org:8443/soroban/v1");
+
+    const configuredRuntime = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://quorum:quorum_dev_password@localhost:5437/soroban_quorum",
+      STELLAR_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015",
+      SOROBAN_RPC_URL: "https://nodeuser:nodepass@soroban-testnet.stellar.org/rpc?key=topsecret",
+      WEBAUTHN_RP_ID: "quorum.example.org",
+      AUTH_EXPIRATION_MIN_BUFFER_LEDGERS: "180",
+      RELAYER_URL: "https://relayer.internal.example.org/channels",
+      RELAYER_API_KEY: "relayer-secret-api-key-999",
+      OPERATOR_API_TOKEN: "operator-secret-bearer-token-2026",
+    });
+
+    const publicConfig = buildPublicRuntimeConfig(configuredRuntime);
+    expect(publicConfig).toEqual({
+      networkPassphrase: "Test SDF Network ; September 2015",
+      sorobanRpcUrl: "https://soroban-testnet.stellar.org/rpc",
+      webauthnRpId: "quorum.example.org",
+      authExpirationMinBufferLedgers: 180,
+      relayerConfigured: true,
+      authRequired: true,
+    });
+    expect(Object.keys(publicConfig).sort()).toEqual([
+      "authExpirationMinBufferLedgers",
+      "authRequired",
+      "networkPassphrase",
+      "relayerConfigured",
+      "sorobanRpcUrl",
+      "webauthnRpId",
+    ]);
+
+    const serializedPublicConfig = JSON.stringify(publicConfig);
+    expect(serializedPublicConfig).not.toContain("quorum_dev_password");
+    expect(serializedPublicConfig).not.toContain("nodeuser");
+    expect(serializedPublicConfig).not.toContain("nodepass");
+    expect(serializedPublicConfig).not.toContain("topsecret");
+    expect(serializedPublicConfig).not.toContain("relayer.internal.example.org");
+    expect(serializedPublicConfig).not.toContain("relayer-secret-api-key-999");
+    expect(serializedPublicConfig).not.toContain("operator-secret-bearer-token-2026");
   });
 });
