@@ -6,6 +6,8 @@ import {
   closeSigningSessionSchema,
   createSigningRequestSchema,
   createSigningSessionSchema,
+  getAuditTrailQuerySchema,
+  listSigningRequestsQuerySchema,
   parseSessionRouteParams,
   parseUuidRouteParam,
   resimulateRequestSchema,
@@ -39,9 +41,15 @@ export function createSigningRequestRoutes(
       },
     );
 
-    fastifyInstance.get("/v1/signing-requests", async () => ({
-      requests: await service.listSigningRequests(),
-    }));
+    fastifyInstance.get("/v1/signing-requests", async (request) => {
+      const parsedQuery = listSigningRequestsQuerySchema.safeParse(request.query);
+      if (!parsedQuery.success) {
+        throw new ValidationError("Invalid signing requests query parameters", {
+          issues: parsedQuery.error.issues,
+        });
+      }
+      return service.listSigningRequests(parsedQuery.data);
+    });
 
     fastifyInstance.get<{ Params: { id: string } }>(
       "/v1/signing-requests/:id",
@@ -192,7 +200,13 @@ export function createSigningRequestRoutes(
       "/v1/signing-requests/:id/audit",
       async (request) => {
         const signingRequestId = parseUuidRouteParam(request.params);
-        return service.getAuditTrail(signingRequestId);
+        const parsedQuery = getAuditTrailQuerySchema.safeParse(request.query);
+        if (!parsedQuery.success) {
+          throw new ValidationError("Invalid audit trail query parameters", {
+            issues: parsedQuery.error.issues,
+          });
+        }
+        return service.getAuditTrail(signingRequestId, parsedQuery.data);
       },
     );
   };

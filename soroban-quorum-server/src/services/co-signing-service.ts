@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, or, type SQL } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
 import {
   appendAuditEvent,
@@ -24,11 +24,13 @@ import {
   QuorumError,
   ValidationError,
 } from "../shared/errors.js";
+import { escapeLikePattern } from "../shared/schemas.js";
 import type {
   AuthDigestScheme,
   FrozenAuthorizationContext,
   SigningParticipantDto,
   SigningRequestDetailDto,
+  SigningRequestStatus,
   SigningRequestSummaryDto,
   SmartAccountDto,
 } from "../shared/types.js";
@@ -186,12 +188,49 @@ export class CoSigningService {
     });
   }
 
-  async listSmartAccounts(): Promise<SmartAccountDto[]> {
-    const rows = await this.db
+  async listSmartAccounts(queryOptions: {
+    limit?: number;
+    offset?: number;
+    search?: string;
+  } = {}): Promise<{
+    accounts: SmartAccountDto[];
+    total: number;
+    limit: number;
+    offset: number;
+  }> {
+    const resolvedLimit = queryOptions.limit ?? 50;
+    const resolvedOffset = queryOptions.offset ?? 0;
+    const trimmedSearchTerm = queryOptions.search?.trim();
+
+    const whereCondition = trimmedSearchTerm
+      ? (() => {
+          const escapedPattern = `%${escapeLikePattern(trimmedSearchTerm)}%`;
+          return or(
+            ilike(smartAccounts.label, escapedPattern),
+            ilike(smartAccounts.contractId, escapedPattern),
+          );
+        })()
+      : undefined;
+
+    const [totalRow] = await this.db
+      .select({ totalCount: count() })
+      .from(smartAccounts)
+      .where(whereCondition);
+
+    const accountRows = await this.db
       .select()
       .from(smartAccounts)
-      .orderBy(desc(smartAccounts.createdAt));
-    return rows.map(mapSmartAccount);
+      .where(whereCondition)
+      .orderBy(desc(smartAccounts.createdAt))
+      .limit(resolvedLimit)
+      .offset(resolvedOffset);
+
+    return {
+      accounts: accountRows.map(mapSmartAccount),
+      total: Number(totalRow?.totalCount ?? 0),
+      limit: resolvedLimit,
+      offset: resolvedOffset,
+    };
   }
 
   async getSmartAccount(id: string): Promise<SmartAccountDto> {
@@ -626,39 +665,103 @@ export class CoSigningService {
     return this.getSigningRequest(requestId);
   }
 
-  async listSigningRequests(): Promise<SigningRequestSummaryDto[]> {
-    const rows = await this.db
+  async listSigningRequests(queryOptions: {
+    limit?: number;
+    offset?: number;
+    status?: SigningRequestStatus;
+    smartAccountId?: string;
+    search?: string;
+  } = {}): Promise<{
+    requests: SigningRequestSummaryDto[];
+    total: number;
+    limit: number;
+    offset: number;
+  }> {
+    const resolvedLimit = queryOptions.limit ?? 50;
+    const resolvedOffset = queryOptions.offset ?? 0;
+    const trimmedSearchTerm = queryOptions.search?.trim();
+
+    const filterConditions: SQL[] = [];
+    if (queryOptions.status) {
+      filterConditions.push(eq(signingRequests.status, queryOptions.status));
+    }
+    if (queryOptions.smartAccountId) {
+      filterConditions.push(eq(signingRequests.smartAccountId, queryOptions.smartAccountId));
+    }
+    if (trimmedSearchTerm) {
+      const escapedPattern = `%${escapeLikePattern(trimmedSearchTerm)}%`;
+      const searchCondition = or(
+        ilike(signingRequests.title, escapedPattern),
+        ilike(smartAccounts.contractId, escapedPattern),
+        ilike(signingRequests.frozenContextHash, escapedPattern),
+      );
+      if (searchCondition) {
+        filterConditions.push(searchCondition);
+      }
+    }
+
+    const combinedWhereCondition =
+      filterConditions.length > 0 ? and(...filterConditions) : undefined;
+
+    const [totalRow] = await this.db
+      .select({ totalCount: count() })
+      .from(signingRequests)
+      .innerJoin(smartAccounts, eq(signingRequests.smartAccountId, smartAccounts.id))
+      .where(combinedWhereCondition);
+
+    const requestRows = await this.db
       .select({
-        req: signingRequests,
+        requestRow: signingRequests,
         contractId: smartAccounts.contractId,
       })
       .from(signingRequests)
       .innerJoin(smartAccounts, eq(signingRequests.smartAccountId, smartAccounts.id))
-      .orderBy(desc(signingRequests.createdAt));
+      .where(combinedWhereCondition)
+      .orderBy(desc(signingRequests.createdAt))
+      .limit(resolvedLimit)
+      .offset(resolvedOffset);
 
-    const sigs = await this.db.select().from(collectedSignatures);
-    const countsByRequest = new Map<string, Set<string>>();
-    for (const s of sigs) {
-      if (!countsByRequest.has(s.signingRequestId)) {
-        countsByRequest.set(s.signingRequestId, new Set());
+    const pageRequestIds = requestRows.map((row) => row.requestRow.id);
+    const signerFingerprintsByRequestId = new Map<string, Set<string>>();
+
+    if (pageRequestIds.length > 0) {
+      const pageSignatures = await this.db
+        .select({
+          signingRequestId: collectedSignatures.signingRequestId,
+          signerFingerprint: collectedSignatures.signerFingerprint,
+        })
+        .from(collectedSignatures)
+        .where(inArray(collectedSignatures.signingRequestId, pageRequestIds));
+
+      for (const signatureRow of pageSignatures) {
+        let signerSet = signerFingerprintsByRequestId.get(signatureRow.signingRequestId);
+        if (!signerSet) {
+          signerSet = new Set<string>();
+          signerFingerprintsByRequestId.set(signatureRow.signingRequestId, signerSet);
+        }
+        signerSet.add(signatureRow.signerFingerprint);
       }
-      countsByRequest.get(s.signingRequestId)!.add(s.signerFingerprint);
     }
 
-    return rows.map(({ req, contractId }) => ({
-      id: req.id,
-      smartAccountId: req.smartAccountId,
-      smartAccountContractId: contractId,
-      title: req.title,
-      status: req.status,
-      requiredThreshold: req.requiredThreshold,
-      verifiedSignatureCount: countsByRequest.get(req.id)?.size ?? 0,
-      minExpirationLedger: req.minExpirationLedger,
-      isWalletMutation: req.isWalletMutation,
-      frozenContextHash: req.frozenContextHash,
-      createdAt: req.createdAt.toISOString(),
-      updatedAt: req.updatedAt.toISOString(),
-    }));
+    return {
+      requests: requestRows.map(({ requestRow, contractId }) => ({
+        id: requestRow.id,
+        smartAccountId: requestRow.smartAccountId,
+        smartAccountContractId: contractId,
+        title: requestRow.title,
+        status: requestRow.status,
+        requiredThreshold: requestRow.requiredThreshold,
+        verifiedSignatureCount: signerFingerprintsByRequestId.get(requestRow.id)?.size ?? 0,
+        minExpirationLedger: requestRow.minExpirationLedger,
+        isWalletMutation: requestRow.isWalletMutation,
+        frozenContextHash: requestRow.frozenContextHash,
+        createdAt: requestRow.createdAt.toISOString(),
+        updatedAt: requestRow.updatedAt.toISOString(),
+      })),
+      total: Number(totalRow?.totalCount ?? 0),
+      limit: resolvedLimit,
+      offset: resolvedOffset,
+    };
   }
 
   async getSigningRequest(id: string): Promise<SigningRequestDetailDto> {
@@ -2151,7 +2254,13 @@ export class CoSigningService {
     return this.getSigningRequest(signingRequestId);
   }
 
-  async getAuditTrail(signingRequestId: string) {
+  async getAuditTrail(
+    signingRequestId: string,
+    queryOptions: { limit?: number; offset?: number } = {},
+  ) {
+    const resolvedLimit = queryOptions.limit ?? 100;
+    const resolvedOffset = queryOptions.offset ?? 0;
+
     const [existingSigningRequest] = await this.db
       .select({ id: signingRequests.id })
       .from(signingRequests)
@@ -2161,31 +2270,38 @@ export class CoSigningService {
       throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
     }
 
-    const allEvents = await this.db
+    const orderedAuditEvents = await this.db
       .select()
       .from(auditEvents)
       .orderBy(asc(auditEvents.seq));
 
-    const chainIntegrity = verifyAuditChain(allEvents);
-    const requestEvents = allEvents
-      .filter((e) => e.entityId === signingRequestId)
-      .map((e) => ({
-        id: e.id,
-        seq: e.seq,
-        entityType: e.entityType,
-        entityId: e.entityId,
-        eventType: e.eventType,
-        actor: e.actor,
-        payload: e.payload,
-        prevEventHash: e.prevEventHash,
-        eventHash: e.eventHash,
-        createdAt: e.createdAt.toISOString(),
+    const chainIntegrity = verifyAuditChain(orderedAuditEvents);
+    const matchingRequestEvents = orderedAuditEvents.filter(
+      (auditEventRow) => auditEventRow.entityId === signingRequestId,
+    );
+    const paginatedEvents = matchingRequestEvents
+      .slice(resolvedOffset, resolvedOffset + resolvedLimit)
+      .map((auditEventRow) => ({
+        id: auditEventRow.id,
+        seq: auditEventRow.seq,
+        entityType: auditEventRow.entityType,
+        entityId: auditEventRow.entityId,
+        eventType: auditEventRow.eventType,
+        actor: auditEventRow.actor,
+        payload: auditEventRow.payload,
+        prevEventHash: auditEventRow.prevEventHash,
+        eventHash: auditEventRow.eventHash,
+        createdAt: auditEventRow.createdAt.toISOString(),
       }));
 
     return {
       signingRequestId,
       chainIntegrity,
-      events: requestEvents,
+      chainValid: chainIntegrity.valid,
+      total: matchingRequestEvents.length,
+      limit: resolvedLimit,
+      offset: resolvedOffset,
+      events: paginatedEvents,
     };
   }
 }

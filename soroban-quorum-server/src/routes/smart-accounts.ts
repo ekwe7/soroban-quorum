@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
 import {
+  listSmartAccountsQuerySchema,
   parseUuidRouteParam,
   registerSmartAccountSchema,
   updateSmartAccountSchema,
@@ -31,9 +32,15 @@ export function createSmartAccountRoutes(
       },
     );
 
-    fastifyInstance.get("/v1/smart-accounts", async () => ({
-      accounts: await service.listSmartAccounts(),
-    }));
+    fastifyInstance.get("/v1/smart-accounts", async (request) => {
+      const parsedQuery = listSmartAccountsQuerySchema.safeParse(request.query);
+      if (!parsedQuery.success) {
+        throw new ValidationError("Invalid smart accounts query parameters", {
+          issues: parsedQuery.error.issues,
+        });
+      }
+      return service.listSmartAccounts(parsedQuery.data);
+    });
 
     fastifyInstance.get<{ Params: { id: string } }>("/v1/smart-accounts/:id", async (request) => {
       const smartAccountId = parseUuidRouteParam(request.params);

@@ -201,3 +201,49 @@ export const cancelSigningRequestSchema = z.object({
 export const retrySigningRequestSchema = z.object({
   reason: z.string().trim().min(1).max(500).optional(),
 });
+
+export const signingRequestStatusSchema = z.enum([
+  "OPEN",
+  "READY",
+  "SUBMITTED",
+  "EXECUTED",
+  "FAILED",
+  "EXPIRED",
+  "CANCELLED",
+  "INVALIDATED",
+]);
+
+const optionalSearchQuerySchema = z.preprocess((rawValue) => {
+  if (typeof rawValue !== "string") {
+    return rawValue;
+  }
+  const trimmedValue = rawValue.trim();
+  return trimmedValue.length === 0 ? undefined : trimmedValue;
+}, z.string().max(160).optional());
+
+export const listSmartAccountsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  search: optionalSearchQuerySchema,
+});
+
+export const listSigningRequestsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+  status: signingRequestStatusSchema.optional(),
+  smartAccountId: z.string().uuid("smartAccountId must be a valid UUID").optional(),
+  search: optionalSearchQuerySchema,
+});
+
+export const getAuditTrailQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).default(100),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+/**
+ * Escapes PostgreSQL LIKE/ILIKE wildcard characters (%, _, \) so user search
+ * terms are matched literally inside parameterized patterns.
+ */
+export function escapeLikePattern(rawSearchTerm: string): string {
+  return rawSearchTerm.replace(/[\\%_]/g, (matchedCharacter) => `\\${matchedCharacter}`);
+}
