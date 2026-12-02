@@ -153,3 +153,7 @@ export const submitRequestSchema = z.discriminatedUnion("channel", [
     sessionId: z.string().uuid().optional(),
   }),
 ]);
+
+export const cancelSigningRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(500).optional(),
+});

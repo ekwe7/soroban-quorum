@@ -1767,6 +1767,65 @@ export class CoSigningService {
     };
   }
 
+  /**
+   * Cancels an OPEN or READY signing request atomically under FOR UPDATE,
+   * closes all remaining ACTIVE sessions, and appends a hash-chained audit event.
+   */
+  async cancelSigningRequest(
+    signingRequestId: string,
+    input: { reason?: string; actor?: string } = {},
+  ): Promise<SigningRequestDetailDto> {
+    await this.db.transaction(async (databaseTransaction) => {
+      const [lockedRequest] = await databaseTransaction
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId))
+        .for("update")
+        .limit(1);
+
+      if (!lockedRequest) {
+        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+      }
+
+      if (lockedRequest.status !== "OPEN" && lockedRequest.status !== "READY") {
+        throw new ConflictError(`Cannot cancel signing request in status ${lockedRequest.status}`);
+      }
+
+      const cancellationTimestamp = new Date();
+      await databaseTransaction
+        .update(signingRequests)
+        .set({ status: "CANCELLED", updatedAt: cancellationTimestamp })
+        .where(eq(signingRequests.id, signingRequestId));
+
+      await databaseTransaction
+        .update(signingSessions)
+        .set({
+          status: "CLOSED",
+          closedAt: cancellationTimestamp,
+          updatedAt: cancellationTimestamp,
+        })
+        .where(
+          and(
+            eq(signingSessions.signingRequestId, signingRequestId),
+            eq(signingSessions.status, "ACTIVE"),
+          ),
+        );
+
+      await appendAuditEvent(databaseTransaction, {
+        entityType: "SIGNING_REQUEST",
+        entityId: signingRequestId,
+        eventType: "SIGNING_REQUEST_CANCELLED",
+        actor: input.actor ?? "operator",
+        payload: {
+          previousStatus: lockedRequest.status,
+          reason: input.reason ?? null,
+        },
+      });
+    });
+
+    return this.getSigningRequest(signingRequestId);
+  }
+
   async getAuditTrail(signingRequestId: string) {
     const [existingSigningRequest] = await this.db
       .select({ id: signingRequests.id })
