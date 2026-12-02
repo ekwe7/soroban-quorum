@@ -3,8 +3,10 @@ import { ValidationError } from "../shared/errors.js";
 import {
   assembleRequestSchema,
   cancelSigningRequestSchema,
+  closeSigningSessionSchema,
   createSigningRequestSchema,
   createSigningSessionSchema,
+  parseSessionRouteParams,
   parseUuidRouteParam,
   resimulateRequestSchema,
   submitRequestSchema,
@@ -65,6 +67,24 @@ export function createSigningRequestRoutes(
         );
         reply.status(201);
         return createdSession;
+      },
+    );
+
+    fastifyInstance.post<{ Params: { id: string; sessionId: string } }>(
+      "/v1/signing-requests/:id/sessions/:sessionId/close",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const { signingRequestId, sessionId } = parseSessionRouteParams(request.params);
+        const parsedPayload = closeSigningSessionSchema.safeParse(request.body ?? {});
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid close session payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.closeSigningSession(signingRequestId, sessionId, {
+          reason: parsedPayload.data.reason,
+          actor: request.operatorActor,
+        });
       },
     );
 
