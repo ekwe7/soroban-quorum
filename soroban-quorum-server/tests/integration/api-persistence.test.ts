@@ -3131,4 +3131,277 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("reopens transiently FAILED requests via POST /v1/signing-requests/:id/retry for successful resubmission and commits EXPIRED when past expiration", async () => {
+    let shouldFailNextBroadcast = true;
+    const rpcClient = createRpcHarness();
+    rpcClient.sendSignedTransactionAndPoll = async () => {
+      if (shouldFailNextBroadcast) {
+        shouldFailNextBroadcast = false;
+        throw new Error("Transient Soroban RPC 503 gateway timeout");
+      }
+      return {
+        status: "SUCCESS",
+        txHash: "retry_recovery_success_tx_hash_01",
+        ledgerNumber: currentLedger + 1,
+      };
+    };
+
+    const configuredOperatorToken = "operator-retry-recovery-secret-2026";
+    const application = await buildApp({
+      config: {
+        ...cfg,
+        operatorApiToken: configuredOperatorToken,
+      },
+      db: conn.db,
+      rpcClient,
+    });
+    const operatorHeaders = {
+      authorization: `Bearer ${configuredOperatorToken}`,
+      "x-quorum-actor": "treasury-recovery-operator",
+    };
+
+    // 1. Auth (401), invalid UUID (400), oversized reason (400), and unknown UUID (404)
+    const unauthenticatedRetry = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/retry`,
+      payload: { reason: "Unauthorized retry" },
+    });
+    expect(unauthenticatedRetry.statusCode).toBe(401);
+    expect(unauthenticatedRetry.json().error.code).toBe("UNAUTHORIZED");
+
+    const invalidUuidRetry = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests/not-a-uuid/retry",
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(invalidUuidRetry.statusCode).toBe(400);
+    expect(invalidUuidRetry.json().error.code).toBe("VALIDATION_ERROR");
+
+    const oversizedReasonRetry = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/retry`,
+      headers: operatorHeaders,
+      payload: { reason: "r".repeat(600) },
+    });
+    expect(oversizedReasonRetry.statusCode).toBe(400);
+    expect(oversizedReasonRetry.json().error.code).toBe("VALIDATION_ERROR");
+
+    const unknownRequestRetry = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/retry`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(unknownRequestRetry.statusCode).toBe(404);
+    expect(unknownRequestRetry.json().error.code).toBe("NOT_FOUND");
+
+    // 2. Register account and create a signing request
+    const registerResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: operatorHeaders,
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Retry Recovery Treasury" },
+    });
+    expect(registerResponse.statusCode).toBe(201);
+    const smartAccount = registerResponse.json() as { id: string };
+
+    const signerKeypair = Keypair.random();
+    const signerPublicKeyHex = Buffer.from(signerKeypair.rawPublicKey()).toString("hex");
+
+    const createAndSignRequest = async (title: string, expirationLedger: number) => {
+      const createResponse = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        headers: operatorHeaders,
+        payload: {
+          smartAccountId: smartAccount.id,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: signerPublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(createResponse.statusCode).toBe(201);
+      const created = createResponse.json() as {
+        id: string;
+        frozenContextHash: string;
+        entries: Array<{ authDigestHex: string }>;
+      };
+
+      // Retry while OPEN -> 409 CONFLICT
+      const openRetryResponse = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/retry`,
+        headers: operatorHeaders,
+        payload: {},
+      });
+      expect(openRetryResponse.statusCode).toBe(409);
+      expect(openRetryResponse.json().error.code).toBe("CONFLICT");
+
+      const signatureHex = Buffer.from(
+        signerKeypair.sign(Buffer.from(created.entries[0]!.authDigestHex, "hex")),
+      ).toString("hex");
+      const signResponse = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/signatures`,
+        payload: {
+          signerType: "ED25519_EXTERNAL",
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: signerPublicKeyHex,
+          signatureHex,
+          expectedFrozenContextHash: created.frozenContextHash,
+        },
+      });
+      expect(signResponse.statusCode).toBe(200);
+      return created;
+    };
+
+    const recoverableRequest = await createAndSignRequest(
+      "Transient RPC Failure Recovery",
+      currentLedger + 500,
+    );
+
+    // Retry while READY -> 409 CONFLICT
+    const readyRetryResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/retry`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(readyRetryResponse.statusCode).toBe(409);
+    expect(readyRetryResponse.json().error.code).toBe("CONFLICT");
+
+    const assembleResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/assemble`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(assembleResponse.statusCode).toBe(200);
+    const assembled = assembleResponse.json() as {
+      hostFunctionXdr: string;
+      assembledAuthEntryXdrs: string[];
+    };
+
+    const signedOuterTxXdr = buildSignedOuterSubmissionTransactionXdr({
+      feePayerKeypair: Keypair.random(),
+      hostFunctionXdr: assembled.hostFunctionXdr,
+      assembledAuthEntryXdrs: assembled.assembledAuthEntryXdrs,
+    });
+
+    // First /submit fails due to transient RPC error -> status FAILED
+    const firstSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/submit`,
+      headers: operatorHeaders,
+      payload: { channel: "RPC", signedTransactionXdr: signedOuterTxXdr },
+    });
+    expect(firstSubmitResponse.statusCode).toBe(502);
+
+    const [failedRow] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, recoverableRequest.id));
+    expect(failedRow?.status).toBe("FAILED");
+
+    // 3. Reopen FAILED -> READY via POST /retry
+    const retryResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/retry`,
+      headers: operatorHeaders,
+      payload: { reason: "Retrying after Soroban RPC 503 cleared" },
+    });
+    expect(retryResponse.statusCode).toBe(200);
+    expect((retryResponse.json() as { status: string }).status).toBe("READY");
+
+    // Second /submit succeeds -> EXECUTED with 2 preserved transaction_attempts rows
+    const secondSubmitResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/submit`,
+      headers: operatorHeaders,
+      payload: { channel: "RPC", signedTransactionXdr: signedOuterTxXdr },
+    });
+    expect(secondSubmitResponse.statusCode).toBe(200);
+    expect((secondSubmitResponse.json() as { status: string }).status).toBe("SUCCESS");
+
+    const [executedRow] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, recoverableRequest.id));
+    expect(executedRow?.status).toBe("EXECUTED");
+
+    const preservedAttempts = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, recoverableRequest.id));
+    expect(preservedAttempts).toHaveLength(2);
+    expect(preservedAttempts.map((attempt) => attempt.status).sort()).toEqual([
+      "FAILED",
+      "SUCCESS",
+    ]);
+
+    // Retry while EXECUTED -> 409 CONFLICT
+    const executedRetryResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${recoverableRequest.id}/retry`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(executedRetryResponse.statusCode).toBe(409);
+    expect(executedRetryResponse.json().error.code).toBe("CONFLICT");
+
+    // 4. Expired FAILED request commits EXPIRED and returns 410 EXPIRED_AUTHORIZATION
+    const expiringRequest = await createAndSignRequest(
+      "Expired Failed Request",
+      currentLedger + 300,
+    );
+    await conn.db
+      .update(signingRequests)
+      .set({ status: "FAILED" })
+      .where(eq(signingRequests.id, expiringRequest.id));
+
+    currentLedger += 305;
+    const expiredRetryResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${expiringRequest.id}/retry`,
+      headers: operatorHeaders,
+      payload: { reason: "Too late to retry" },
+    });
+    expect(expiredRetryResponse.statusCode).toBe(410);
+    expect(expiredRetryResponse.json().error.code).toBe("EXPIRED_AUTHORIZATION");
+
+    const [expiredPersistedRow] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, expiringRequest.id));
+    expect(expiredPersistedRow?.status).toBe("EXPIRED");
+
+    // 5. Audit trail contains SIGNING_REQUEST_REOPENED_FOR_RETRY and valid hash chain
+    const orderedAuditEvents = await conn.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+    const reopenedAuditEvent = orderedAuditEvents.find(
+      (eventRow) =>
+        eventRow.entityId === recoverableRequest.id &&
+        eventRow.eventType === "SIGNING_REQUEST_REOPENED_FOR_RETRY",
+    );
+    expect(reopenedAuditEvent?.actor).toBe("treasury-recovery-operator");
+    expect(reopenedAuditEvent?.payload).toMatchObject({
+      previousStatus: "FAILED",
+      reason: "Retrying after Soroban RPC 503 cleared",
+    });
+    expect(verifyAuditChain(orderedAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

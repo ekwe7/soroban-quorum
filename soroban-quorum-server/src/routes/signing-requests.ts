@@ -9,6 +9,7 @@ import {
   parseSessionRouteParams,
   parseUuidRouteParam,
   resimulateRequestSchema,
+  retrySigningRequestSchema,
   submitRequestSchema,
   submitSignatureSchema,
 } from "../shared/schemas.js";
@@ -163,6 +164,24 @@ export function createSigningRequestRoutes(
           });
         }
         return service.cancelSigningRequest(signingRequestId, {
+          reason: parsedPayload.data.reason,
+          actor: request.operatorActor,
+        });
+      },
+    );
+
+    fastifyInstance.post<{ Params: { id: string } }>(
+      "/v1/signing-requests/:id/retry",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const signingRequestId = parseUuidRouteParam(request.params);
+        const parsedPayload = retrySigningRequestSchema.safeParse(request.body ?? {});
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid retry payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.reopenFailedSigningRequest(signingRequestId, {
           reason: parsedPayload.data.reason,
           actor: request.operatorActor,
         });
