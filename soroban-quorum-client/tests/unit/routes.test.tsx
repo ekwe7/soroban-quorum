@@ -46,12 +46,28 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
 
 describe("App route resolution", () => {
   beforeEach(() => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ status: "ready", database: "ok", rpcLatestLedger: 123456 }), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (requestInput) => {
+      const requestUrl = String(requestInput);
+      if (requestUrl.includes("/v1/smart-accounts")) {
+        return new Response(JSON.stringify({ accounts: [], total: 0, limit: 50, offset: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (requestUrl.includes("/v1/signing-requests")) {
+        return new Response(JSON.stringify({ requests: [], total: 0, limit: 50, offset: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({ status: "ready", database: "ok", rpcLatestLedger: 123456 }),
+        {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    });
   });
 
   afterEach(() => {
