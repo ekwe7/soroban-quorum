@@ -197,3 +197,7 @@ export const submitRequestSchema = z.discriminatedUnion("channel", [
 export const cancelSigningRequestSchema = z.object({
   reason: z.string().trim().min(1).max(500).optional(),
 });
+
+export const retrySigningRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(500).optional(),
+});

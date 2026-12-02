@@ -951,6 +951,7 @@ export class CoSigningService {
     signingRequestId: string,
     latestLedger: number,
     observedExpirationLedger: number,
+    allowedStatuses: ReadonlyArray<"OPEN" | "READY" | "FAILED"> = ["OPEN", "READY"],
   ): Promise<void> {
     await this.db.transaction(async (databaseTransaction) => {
       const [lockedSigningRequest] = await databaseTransaction
@@ -961,7 +962,7 @@ export class CoSigningService {
 
       if (
         !lockedSigningRequest ||
-        (lockedSigningRequest.status !== "OPEN" && lockedSigningRequest.status !== "READY")
+        !allowedStatuses.includes(lockedSigningRequest.status as "OPEN" | "READY" | "FAILED")
       ) {
         return;
       }
@@ -1339,6 +1340,47 @@ export class CoSigningService {
 
     await this.assertValidActiveSession(databaseTransaction, signingRequestId, sessionId);
 
+    const assembledAuthEntryXdrs = await this.verifyPersistedSignaturesAndBuildAuthEntries(
+      databaseTransaction,
+      signingRequestRow,
+      latestLedger,
+    );
+
+    if (sessionId) {
+      await databaseTransaction
+        .update(signingSessions)
+        .set({ lastAssembledAuthXdrs: assembledAuthEntryXdrs, updatedAt: new Date() })
+        .where(eq(signingSessions.id, sessionId));
+    }
+
+    await appendAuditEvent(databaseTransaction, {
+      entityType: "SIGNING_REQUEST",
+      entityId: signingRequestId,
+      eventType: "AUTHORIZATION_ASSEMBLED",
+      actor: actor ?? "system",
+      payload: {
+        sessionId: sessionId ?? null,
+        assembledCount: assembledAuthEntryXdrs.length,
+      },
+    });
+
+    return {
+      expired: false,
+      hostFunctionXdr: signingRequestRow.hostFunctionXdr,
+      assembledAuthEntryXdrs,
+      frozenContextHash: signingRequestRow.frozenContextHash,
+    };
+  }
+
+  /**
+   * Zero-trust verification of frozen context hash, signer thresholds, and raw
+   * persisted cryptographic signatures, returning canonical assembled AuthPayload XDRs.
+   */
+  private async verifyPersistedSignaturesAndBuildAuthEntries(
+    databaseTransaction: QuorumDatabaseTransaction,
+    signingRequestRow: typeof signingRequests.$inferSelect,
+    latestLedger: number,
+  ): Promise<string[]> {
     const [smartAccount] = await databaseTransaction
       .select()
       .from(smartAccounts)
@@ -1354,13 +1396,13 @@ export class CoSigningService {
     const entries = await databaseTransaction
       .select()
       .from(authorizationEntries)
-      .where(eq(authorizationEntries.signingRequestId, signingRequestId))
+      .where(eq(authorizationEntries.signingRequestId, signingRequestRow.id))
       .orderBy(asc(authorizationEntries.entryIndex));
 
     const persistedSignatures = await databaseTransaction
       .select()
       .from(collectedSignatures)
-      .where(eq(collectedSignatures.signingRequestId, signingRequestId));
+      .where(eq(collectedSignatures.signingRequestId, signingRequestRow.id));
 
     const assembledEntries: xdr.SorobanAuthorizationEntry[] = [];
     const nestedDelegatedEntries: xdr.SorobanAuthorizationEntry[] = [];
@@ -1482,34 +1524,86 @@ export class CoSigningService {
       assembledEntries.push(signedRootEntry);
     }
 
-    const assembledAuthEntryXdrs = [...assembledEntries, ...nestedDelegatedEntries].map(
-      (authorizationEntry) => Buffer.from(authorizationEntry.toXdr()).toString("base64"),
+    return [...assembledEntries, ...nestedDelegatedEntries].map((authorizationEntry) =>
+      Buffer.from(authorizationEntry.toXdr()).toString("base64"),
     );
+  }
 
-    if (sessionId) {
-      await databaseTransaction
-        .update(signingSessions)
-        .set({ lastAssembledAuthXdrs: assembledAuthEntryXdrs, updatedAt: new Date() })
-        .where(eq(signingSessions.id, sessionId));
+  async reopenFailedSigningRequest(
+    signingRequestId: string,
+    options: { reason?: string; actor?: string } = {},
+  ): Promise<SigningRequestDetailDto> {
+    const latestLedger = await this.rpcClient.getLatestLedgerSequence();
+    const operatorActor = options.actor ?? "operator";
+
+    const retryOutcome: { expired: true; minExpirationLedger: number } | { expired: false } =
+      await this.db.transaction(async (transaction) => {
+        const [lockedRequest] = await transaction
+          .select()
+          .from(signingRequests)
+          .where(eq(signingRequests.id, signingRequestId))
+          .for("update");
+
+        if (!lockedRequest) {
+          throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+        }
+
+        if (lockedRequest.status !== "FAILED") {
+          throw new ConflictError(
+            `Cannot retry signing request in status ${lockedRequest.status}; only FAILED requests can be reopened`,
+          );
+        }
+
+        if (latestLedger >= lockedRequest.minExpirationLedger) {
+          return {
+            expired: true,
+            minExpirationLedger: lockedRequest.minExpirationLedger,
+          };
+        }
+
+        await this.verifyPersistedSignaturesAndBuildAuthEntries(
+          transaction,
+          lockedRequest,
+          latestLedger,
+        );
+
+        const reopenedTimestamp = new Date();
+        await transaction
+          .update(signingRequests)
+          .set({
+            status: "READY",
+            updatedAt: reopenedTimestamp,
+          })
+          .where(eq(signingRequests.id, signingRequestId));
+
+        await appendAuditEvent(transaction, {
+          entityType: "SIGNING_REQUEST",
+          entityId: signingRequestId,
+          eventType: "SIGNING_REQUEST_REOPENED_FOR_RETRY",
+          actor: operatorActor,
+          payload: {
+            previousStatus: "FAILED",
+            reason: options.reason ?? null,
+            latestLedger,
+          },
+        });
+
+        return { expired: false };
+      });
+
+    if (retryOutcome.expired) {
+      await this.markRequestExpiredCommitted(
+        signingRequestId,
+        latestLedger,
+        retryOutcome.minExpirationLedger,
+        ["FAILED"],
+      );
+      throw new ExpiredAuthorizationError(
+        `SigningRequest expired (minExpirationLedger=${retryOutcome.minExpirationLedger}, latestLedger=${latestLedger})`,
+      );
     }
 
-    await appendAuditEvent(databaseTransaction, {
-      entityType: "SIGNING_REQUEST",
-      entityId: signingRequestId,
-      eventType: "AUTHORIZATION_ASSEMBLED",
-      actor: actor ?? "system",
-      payload: {
-        sessionId: sessionId ?? null,
-        assembledCount: assembledAuthEntryXdrs.length,
-      },
-    });
-
-    return {
-      expired: false,
-      hostFunctionXdr: signingRequestRow.hostFunctionXdr,
-      assembledAuthEntryXdrs,
-      frozenContextHash: signingRequestRow.frozenContextHash,
-    };
+    return this.getSigningRequest(signingRequestId);
   }
 
   async assembleAuthorization(
