@@ -837,6 +837,75 @@ export class CoSigningService {
     return { sessionId, request: await this.getSigningRequest(signingRequestId) };
   }
 
+  async closeSigningSession(
+    signingRequestId: string,
+    sessionId: string,
+    options: { reason?: string; actor?: string } = {},
+  ): Promise<{
+    sessionId: string;
+    signingRequestId: string;
+    status: "CLOSED";
+    closedAt: string;
+  }> {
+    const operatorActor = options.actor ?? "operator";
+    const closedTimestamp = new Date();
+
+    return this.db.transaction(async (transaction) => {
+      const [parentRequest] = await transaction
+        .select({ id: signingRequests.id })
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId))
+        .limit(1);
+
+      if (!parentRequest) {
+        throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
+      }
+
+      const [lockedSession] = await transaction
+        .select()
+        .from(signingSessions)
+        .where(eq(signingSessions.id, sessionId))
+        .for("update");
+
+      if (!lockedSession || lockedSession.signingRequestId !== signingRequestId) {
+        throw new NotFoundError(
+          `SigningSession ${sessionId} not found for signing request ${signingRequestId}`,
+        );
+      }
+
+      if (lockedSession.status !== "ACTIVE") {
+        throw new ConflictError(`Cannot close signing session in status ${lockedSession.status}`);
+      }
+
+      await transaction
+        .update(signingSessions)
+        .set({
+          status: "CLOSED",
+          closedAt: closedTimestamp,
+          updatedAt: closedTimestamp,
+        })
+        .where(eq(signingSessions.id, sessionId));
+
+      await appendAuditEvent(transaction, {
+        entityType: "SIGNING_SESSION",
+        entityId: sessionId,
+        eventType: "SIGNING_SESSION_CLOSED",
+        actor: operatorActor,
+        payload: {
+          signingRequestId,
+          reason: options.reason ?? null,
+        },
+      });
+
+      return {
+        sessionId,
+        signingRequestId,
+        status: "CLOSED" as const,
+        closedAt: closedTimestamp.toISOString(),
+      };
+    });
+  }
+
   /**
    * Ensures an optional sessionId exists in PostgreSQL, belongs to signingRequestId,
    * and currently has status ACTIVE before recording signatures, assembly, or attempts.

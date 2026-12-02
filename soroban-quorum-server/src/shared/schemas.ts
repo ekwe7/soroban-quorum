@@ -5,6 +5,11 @@ export const uuidParamSchema = z.object({
   id: z.string().uuid("Route parameter id must be a valid UUID"),
 });
 
+export const sessionRouteParamsSchema = z.object({
+  id: z.string().uuid("Route parameter id must be a valid UUID"),
+  sessionId: z.string().uuid("Route parameter sessionId must be a valid UUID"),
+});
+
 /**
  * Validates and extracts a UUID `:id` route parameter, throwing 400 ValidationError on malformed IDs.
  */
@@ -16,6 +21,25 @@ export function parseUuidRouteParam(rawParams: unknown): string {
     });
   }
   return parsedParams.data.id;
+}
+
+/**
+ * Validates and extracts UUID `:id` and `:sessionId` route parameters, throwing 400 ValidationError on malformed IDs.
+ */
+export function parseSessionRouteParams(rawParams: unknown): {
+  signingRequestId: string;
+  sessionId: string;
+} {
+  const parsedParams = sessionRouteParamsSchema.safeParse(rawParams);
+  if (!parsedParams.success) {
+    throw new ValidationError("Invalid signing session route parameters", {
+      issues: parsedParams.error.issues,
+    });
+  }
+  return {
+    signingRequestId: parsedParams.data.id,
+    sessionId: parsedParams.data.sessionId,
+  };
 }
 
 const contractIdSchema = z
@@ -104,6 +128,10 @@ export const createSigningRequestSchema = z
 
 export const createSigningSessionSchema = z.object({
   createdBy: z.string().max(120).optional(),
+});
+
+export const closeSigningSessionSchema = z.object({
+  reason: z.string().trim().min(1).max(500).optional(),
 });
 
 export const submitSignatureSchema = z.discriminatedUnion("signerType", [

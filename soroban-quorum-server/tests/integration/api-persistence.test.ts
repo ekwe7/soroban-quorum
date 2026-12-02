@@ -2902,4 +2902,233 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("revokes an ACTIVE signing session via POST /v1/signing-requests/:id/sessions/:sessionId/close while keeping sibling sessions usable", async () => {
+    const rpcClient = createRpcHarness();
+    const configuredOperatorToken = "operator-close-session-secret-2026";
+    const application = await buildApp({
+      config: {
+        ...cfg,
+        operatorApiToken: configuredOperatorToken,
+      },
+      db: conn.db,
+      rpcClient,
+    });
+    const operatorHeaders = {
+      authorization: `Bearer ${configuredOperatorToken}`,
+      "x-quorum-actor": "session-security-officer",
+    };
+
+    // 1. Auth (401), bad UUIDs (400), oversized reason (400), and unknown request (404)
+    const unauthenticatedResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/sessions/${crypto.randomUUID()}/close`,
+      payload: { reason: "Unauthorized close" },
+    });
+    expect(unauthenticatedResponse.statusCode).toBe(401);
+    expect(unauthenticatedResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    for (const invalidUrl of [
+      `/v1/signing-requests/not-a-uuid/sessions/${crypto.randomUUID()}/close`,
+      `/v1/signing-requests/${crypto.randomUUID()}/sessions/not-a-uuid/close`,
+    ]) {
+      const invalidUuidResponse = await application.inject({
+        method: "POST",
+        url: invalidUrl,
+        headers: operatorHeaders,
+        payload: {},
+      });
+      expect(invalidUuidResponse.statusCode).toBe(400);
+      expect(invalidUuidResponse.json().error.code).toBe("VALIDATION_ERROR");
+    }
+
+    const oversizedReasonResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/sessions/${crypto.randomUUID()}/close`,
+      headers: operatorHeaders,
+      payload: { reason: "x".repeat(600) },
+    });
+    expect(oversizedReasonResponse.statusCode).toBe(400);
+    expect(oversizedReasonResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const unknownRequestResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${crypto.randomUUID()}/sessions/${crypto.randomUUID()}/close`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(unknownRequestResponse.statusCode).toBe(404);
+    expect(unknownRequestResponse.json().error.code).toBe("NOT_FOUND");
+
+    // 2. Register SmartAccount + 2 requests + 2 sessions on request 1 + 1 session on request 2
+    const registerResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: operatorHeaders,
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Session Revocation Treasury" },
+    });
+    expect(registerResponse.statusCode).toBe(201);
+    const smartAccount = registerResponse.json() as { id: string };
+
+    const signerKeypair = Keypair.random();
+    const signerPublicKeyHex = Buffer.from(signerKeypair.rawPublicKey()).toString("hex");
+
+    const createRequest = async (title: string, expirationLedger: number) => {
+      const response = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        headers: operatorHeaders,
+        payload: {
+          smartAccountId: smartAccount.id,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: signerPublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json() as {
+        id: string;
+        frozenContextHash: string;
+        entries: Array<{ authDigestHex: string }>;
+      };
+    };
+
+    const primaryRequest = await createRequest("Primary Session Request", currentLedger + 400);
+    const otherRequest = await createRequest("Other Session Request", currentLedger + 450);
+
+    const openSession = async (requestId: string) => {
+      const response = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${requestId}/sessions`,
+        headers: operatorHeaders,
+        payload: { createdBy: "session-security-officer" },
+      });
+      expect(response.statusCode).toBe(201);
+      return (response.json() as { sessionId: string }).sessionId;
+    };
+
+    const revokedSessionId = await openSession(primaryRequest.id);
+    const siblingSessionId = await openSession(primaryRequest.id);
+    const otherRequestSessionId = await openSession(otherRequest.id);
+
+    // 3. Unknown sessionId and cross-request sessionId return identical 404 NOT_FOUND pattern
+    const randomSessionId = crypto.randomUUID();
+    const unknownSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/sessions/${randomSessionId}/close`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(unknownSessionResponse.statusCode).toBe(404);
+    expect(unknownSessionResponse.json().error.code).toBe("NOT_FOUND");
+    expect(unknownSessionResponse.json().error.message).toBe(
+      `SigningSession ${randomSessionId} not found for signing request ${primaryRequest.id}`,
+    );
+
+    const crossRequestSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/sessions/${otherRequestSessionId}/close`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(crossRequestSessionResponse.statusCode).toBe(404);
+    expect(crossRequestSessionResponse.json().error.code).toBe("NOT_FOUND");
+    expect(crossRequestSessionResponse.json().error.message).toBe(
+      `SigningSession ${otherRequestSessionId} not found for signing request ${primaryRequest.id}`,
+    );
+
+    // 4. Close the target ACTIVE session -> 200 CLOSED
+    const closeResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/sessions/${revokedSessionId}/close`,
+      headers: operatorHeaders,
+      payload: { reason: "Shared in wrong Slack channel" },
+    });
+    expect(closeResponse.statusCode).toBe(200);
+    const closedPayload = closeResponse.json() as {
+      sessionId: string;
+      signingRequestId: string;
+      status: string;
+      closedAt: string;
+    };
+    expect(closedPayload).toMatchObject({
+      sessionId: revokedSessionId,
+      signingRequestId: primaryRequest.id,
+      status: "CLOSED",
+    });
+    expect(typeof closedPayload.closedAt).toBe("string");
+
+    // 5. Re-closing an already CLOSED session -> 409 CONFLICT
+    const doubleCloseResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/sessions/${revokedSessionId}/close`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(doubleCloseResponse.statusCode).toBe(409);
+    expect(doubleCloseResponse.json().error.code).toBe("CONFLICT");
+
+    // 6. Signing with revoked session -> 409 CONFLICT; signing with sibling ACTIVE session -> 200
+    const signatureHex = Buffer.from(
+      signerKeypair.sign(Buffer.from(primaryRequest.entries[0]!.authDigestHex, "hex")),
+    ).toString("hex");
+
+    const revokedSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/signatures`,
+      payload: {
+        sessionId: revokedSessionId,
+        signerType: "ED25519_EXTERNAL",
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: signerPublicKeyHex,
+        signatureHex,
+        expectedFrozenContextHash: primaryRequest.frozenContextHash,
+      },
+    });
+    expect(revokedSignatureResponse.statusCode).toBe(409);
+    expect(revokedSignatureResponse.json().error.code).toBe("CONFLICT");
+
+    const siblingSignatureResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${primaryRequest.id}/signatures`,
+      payload: {
+        sessionId: siblingSessionId,
+        signerType: "ED25519_EXTERNAL",
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: signerPublicKeyHex,
+        signatureHex,
+        expectedFrozenContextHash: primaryRequest.frozenContextHash,
+      },
+    });
+    expect(siblingSignatureResponse.statusCode).toBe(200);
+    expect((siblingSignatureResponse.json() as { status: string }).status).toBe("READY");
+
+    // 7. Audit trail includes SIGNING_SESSION_CLOSED and valid hash chain
+    const orderedAuditEvents = await conn.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+    const closedAuditEvent = orderedAuditEvents.find(
+      (eventRow) =>
+        eventRow.entityType === "SIGNING_SESSION" &&
+        eventRow.entityId === revokedSessionId &&
+        eventRow.eventType === "SIGNING_SESSION_CLOSED",
+    );
+    expect(closedAuditEvent?.actor).toBe("session-security-officer");
+    expect(closedAuditEvent?.payload).toEqual({
+      signingRequestId: primaryRequest.id,
+      reason: "Shared in wrong Slack channel",
+    });
+    expect(verifyAuditChain(orderedAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });
