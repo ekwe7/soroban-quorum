@@ -3,33 +3,19 @@ export type AuthDigestScheme = "legacy-concat" | "preimage-v1";
 export type SignerType = "ED25519_EXTERNAL" | "WEBAUTHN_EXTERNAL" | "DELEGATED_G";
 
 export type SigningRequestStatus =
-  | "OPEN"
-  | "READY"
-  | "SUBMITTED"
-  | "EXECUTED"
-  | "FAILED"
-  | "EXPIRED"
-  | "CANCELLED"
-  | "INVALIDATED";
+  "OPEN" | "READY" | "SUBMITTED" | "EXECUTED" | "FAILED" | "EXPIRED" | "CANCELLED" | "INVALIDATED";
 
 export type SigningSessionStatus = "ACTIVE" | "COMPLETED" | "EXPIRED" | "CLOSED";
 
 export type EntryRole = "ROOT" | "SUB_INVOCATION";
 
 export type TransactionAttemptStatus =
-  | "RESIMULATED"
-  | "SUBMITTED"
-  | "SUCCESS"
-  | "FAILED"
-  | "TIMEOUT";
+  "RESIMULATED" | "SUBMITTED" | "SUCCESS" | "FAILED" | "TIMEOUT";
 
 export type SubmissionChannel = "RPC" | "RELAYER";
 
 export type AuditEntityType =
-  | "SMART_ACCOUNT"
-  | "SIGNING_REQUEST"
-  | "SIGNING_SESSION"
-  | "TRANSACTION_ATTEMPT";
+  "SMART_ACCOUNT" | "SIGNING_REQUEST" | "SIGNING_SESSION" | "TRANSACTION_ATTEMPT";
 
 export interface FrozenEntrySnapshot {
   entryIndex: number;
@@ -152,4 +138,13 @@ export interface TransactionAttemptDto {
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublicRuntimeConfigDto {
+  networkPassphrase: string;
+  sorobanRpcUrl: string;
+  webauthnRpId: string;
+  authExpirationMinBufferLedgers: number;
+  relayerConfigured: boolean;
+  authRequired: boolean;
 }

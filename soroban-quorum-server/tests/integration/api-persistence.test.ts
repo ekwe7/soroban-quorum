@@ -153,6 +153,116 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     return client;
   }
 
+  it("exposes safe read-only GET /v1/config runtime diagnostics without leaking credentials or internal secrets", async () => {
+    const rpcClient = createRpcHarness();
+
+    const defaultConfigApplication = await buildApp({
+      config: {
+        ...cfg,
+        operatorApiToken: undefined,
+        relayerUrl: undefined,
+        relayerApiKey: undefined,
+      },
+      db: conn.db,
+      rpcClient,
+    });
+
+    const defaultConfigResponse = await defaultConfigApplication.inject({
+      method: "GET",
+      url: "/v1/config",
+    });
+    expect(defaultConfigResponse.statusCode).toBe(200);
+    const defaultConfigBody = defaultConfigResponse.json();
+    expect(Object.keys(defaultConfigBody).sort()).toEqual([
+      "authExpirationMinBufferLedgers",
+      "authRequired",
+      "networkPassphrase",
+      "relayerConfigured",
+      "sorobanRpcUrl",
+      "webauthnRpId",
+    ]);
+    expect(defaultConfigBody).toEqual({
+      networkPassphrase: cfg.stellarNetworkPassphrase,
+      sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+      webauthnRpId: cfg.webauthnRpId,
+      authExpirationMinBufferLedgers: cfg.authExpirationMinBufferLedgers,
+      relayerConfigured: false,
+      authRequired: false,
+    });
+    await defaultConfigApplication.close();
+
+    const secretOperatorToken = "confidential-operator-bearer-token-2026";
+    const secretRelayerApiKey = "confidential-relayer-api-key-2026";
+    const internalRelayerEndpoint = "https://private-relayer.internal.local/v1/submit";
+    const credentialedRpcUrl =
+      "https://rpc-admin:super-secret-rpc-pass@soroban-testnet.stellar.org/v1/rpc?apiKey=secret-query-key";
+
+    const hardenedConfigApplication = await buildApp({
+      config: {
+        ...cfg,
+        databaseUrl: "postgresql://quorum:quorum_dev_password@localhost:5437/soroban_quorum",
+        sorobanRpcUrl: credentialedRpcUrl,
+        webauthnRpId: "console.quorum.local",
+        authExpirationMinBufferLedgers: 240,
+        relayerUrl: internalRelayerEndpoint,
+        relayerApiKey: secretRelayerApiKey,
+        operatorApiToken: secretOperatorToken,
+        allowUnauthenticatedProxyMode: false,
+      },
+      db: conn.db,
+      rpcClient,
+    });
+
+    // Unauthenticated callers can still inspect GET /v1/config while operator POST routes return 401
+    const hardenedConfigResponse = await hardenedConfigApplication.inject({
+      method: "GET",
+      url: "/v1/config",
+    });
+    expect(hardenedConfigResponse.statusCode).toBe(200);
+
+    const unauthenticatedWriteResponse = await hardenedConfigApplication.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Blocked Unauthenticated Register" },
+    });
+    expect(unauthenticatedWriteResponse.statusCode).toBe(401);
+
+    const hardenedConfigBody = hardenedConfigResponse.json();
+    expect(Object.keys(hardenedConfigBody).sort()).toEqual([
+      "authExpirationMinBufferLedgers",
+      "authRequired",
+      "networkPassphrase",
+      "relayerConfigured",
+      "sorobanRpcUrl",
+      "webauthnRpId",
+    ]);
+    expect(hardenedConfigBody).toEqual({
+      networkPassphrase: cfg.stellarNetworkPassphrase,
+      sorobanRpcUrl: "https://soroban-testnet.stellar.org/v1/rpc",
+      webauthnRpId: "console.quorum.local",
+      authExpirationMinBufferLedgers: 240,
+      relayerConfigured: true,
+      authRequired: true,
+    });
+
+    const rawSerializedResponse = hardenedConfigResponse.body;
+    expect(rawSerializedResponse).not.toContain("quorum_dev_password");
+    expect(rawSerializedResponse).not.toContain("databaseUrl");
+    expect(rawSerializedResponse).not.toContain("DATABASE_URL");
+    expect(rawSerializedResponse).not.toContain(secretOperatorToken);
+    expect(rawSerializedResponse).not.toContain("operatorApiToken");
+    expect(rawSerializedResponse).not.toContain(secretRelayerApiKey);
+    expect(rawSerializedResponse).not.toContain("relayerApiKey");
+    expect(rawSerializedResponse).not.toContain(internalRelayerEndpoint);
+    expect(rawSerializedResponse).not.toContain("relayerUrl");
+    expect(rawSerializedResponse).not.toContain("allowUnauthenticatedProxyMode");
+    expect(rawSerializedResponse).not.toContain("rpc-admin");
+    expect(rawSerializedResponse).not.toContain("super-secret-rpc-pass");
+    expect(rawSerializedResponse).not.toContain("secret-query-key");
+
+    await hardenedConfigApplication.close();
+  });
+
   it("persists signing requests, collects heterogeneous signatures across sessions, detects DB tampering, and expires cleanly", async () => {
     const rpcClient = createRpcHarness();
     const app = await buildApp({ config: cfg, db: conn.db, rpcClient });

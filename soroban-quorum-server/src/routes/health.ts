@@ -1,35 +1,79 @@
 import type { FastifyPluginAsync } from "fastify";
 import { sql } from "drizzle-orm";
+import type { QuorumConfig } from "../config/index.js";
 import type { QuorumDb } from "../database/index.js";
 import type { StellarRpcClient } from "../integrations/stellar/index.js";
+import type { PublicRuntimeConfigDto } from "../shared/types.js";
 
-export function createHealthRoutes(deps: {
+/**
+ * Strips embedded HTTP userinfo, query parameters, and URL fragments from an RPC URL
+ * so provider credentials or API tokens never leak through public diagnostics.
+ */
+export function sanitizePublicRpcUrl(rawServiceUrl: string): string {
+  try {
+    const parsedServiceUrl = new URL(rawServiceUrl);
+    parsedServiceUrl.username = "";
+    parsedServiceUrl.password = "";
+    parsedServiceUrl.search = "";
+    parsedServiceUrl.hash = "";
+
+    const baseWithoutQueryOrHash = rawServiceUrl.split(/[?#]/)[0] ?? "";
+    if (parsedServiceUrl.pathname === "/" && !baseWithoutQueryOrHash.endsWith("/")) {
+      return parsedServiceUrl.origin;
+    }
+    return `${parsedServiceUrl.origin}${parsedServiceUrl.pathname}`;
+  } catch {
+    return "[INVALID_RPC_URL]";
+  }
+}
+
+/**
+ * Maps internal coordinator configuration into the strictly allow-listed public DTO
+ * without spreading or blacklisting sensitive runtime fields.
+ */
+export function buildPublicRuntimeConfig(runtimeConfig: QuorumConfig): PublicRuntimeConfigDto {
+  return {
+    networkPassphrase: runtimeConfig.stellarNetworkPassphrase,
+    sorobanRpcUrl: sanitizePublicRpcUrl(runtimeConfig.sorobanRpcUrl),
+    webauthnRpId: runtimeConfig.webauthnRpId,
+    authExpirationMinBufferLedgers: runtimeConfig.authExpirationMinBufferLedgers,
+    relayerConfigured: Boolean(runtimeConfig.relayerUrl),
+    authRequired: Boolean(runtimeConfig.operatorApiToken),
+  };
+}
+
+export function createHealthRoutes(dependencies: {
+  config: QuorumConfig;
   db: QuorumDb;
   rpcClient: StellarRpcClient;
 }): FastifyPluginAsync {
-  return async (app) => {
-    app.get("/health", async () => ({
+  return async (fastifyApplication) => {
+    fastifyApplication.get("/health", async () => ({
       status: "ok",
       service: "soroban-quorum-api",
       timestamp: new Date().toISOString(),
     }));
 
-    app.get("/ready", async (_req, reply) => {
+    fastifyApplication.get("/ready", async (_request, reply) => {
       try {
-        await deps.db.execute(sql`SELECT 1`);
-        const latestLedger = await deps.rpcClient.getLatestLedgerSequence();
+        await dependencies.db.execute(sql`SELECT 1`);
+        const latestLedgerSequence = await dependencies.rpcClient.getLatestLedgerSequence();
         return {
           status: "ready",
           database: "ok",
-          rpcLatestLedger: latestLedger,
+          rpcLatestLedger: latestLedgerSequence,
         };
-      } catch (err) {
+      } catch (readinessError) {
         reply.status(503);
         return {
           status: "not_ready",
-          error: err instanceof Error ? err.message : String(err),
+          error: readinessError instanceof Error ? readinessError.message : String(readinessError),
         };
       }
+    });
+
+    fastifyApplication.get("/v1/config", async (): Promise<PublicRuntimeConfigDto> => {
+      return buildPublicRuntimeConfig(dependencies.config);
     });
   };
 }
