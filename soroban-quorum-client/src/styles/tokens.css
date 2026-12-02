@@ -1,0 +1,144 @@
+/* Soroban Quorum Design System — Visual Tokens & Typography */
+
+:root {
+  /* Surface & Border Colors */
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --border-default: #e2e8f0;
+  --border-strong: #cbd5e1;
+
+  /* Text Colors */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+
+  /* Brand & Action Colors */
+  --brand-primary: #1d4ed8;
+  --brand-hover: #1e40af;
+  --danger-primary: #b91c1c;
+  --danger-hover: #991b1b;
+
+  /* Semantic Status Pairs */
+  --status-ready-bg: #ecfdf5;
+  --status-ready-fg: #065f46;
+  --status-open-bg: #eff6ff;
+  --status-open-fg: #1e40af;
+  --status-warn-bg: #fffbeb;
+  --status-warn-fg: #92400e;
+  --status-danger-bg: #fef2f2;
+  --status-danger-fg: #991b1b;
+  --status-muted-bg: #f1f5f9;
+  --status-muted-fg: #475569;
+
+  /* Typography Families */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+
+  /* Typography Scale */
+  --text-page-title-size: 20px;
+  --text-page-title-line: 28px;
+  --text-page-title-weight: 600;
+
+  --text-section-title-size: 15px;
+  --text-section-title-line: 22px;
+  --text-section-title-weight: 600;
+
+  --text-body-size: 14px;
+  --text-body-line: 20px;
+  --text-body-weight: 400;
+
+  --text-meta-size: 12px;
+  --text-meta-line: 16px;
+  --text-meta-weight: 500;
+
+  --text-mono-code-size: 12.5px;
+  --text-mono-code-line: 18px;
+  --text-mono-code-weight: 400;
+
+  /* 4px Spacing Scale */
+  --space-unit: 4px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  /* Radii */
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-pill: 9999px;
+
+  /* Layout Dimensions */
+  --rail-width-wide: 224px;
+  --rail-width-compact: 200px;
+  --topbar-height: 56px;
+  --canvas-max-width: 1240px;
+
+  /* Layering */
+  --z-sticky: 10;
+  --z-rail: 30;
+  --z-backdrop: 40;
+  --z-modal: 50;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-line);
+  font-weight: var(--text-body-weight);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+/* Typography Utility Classes */
+.text-page-title {
+  margin: 0;
+  font-size: var(--text-page-title-size);
+  line-height: var(--text-page-title-line);
+  font-weight: var(--text-page-title-weight);
+  color: var(--text-primary);
+}
+
+.text-section-title {
+  margin: 0;
+  font-size: var(--text-section-title-size);
+  line-height: var(--text-section-title-line);
+  font-weight: var(--text-section-title-weight);
+  color: var(--text-primary);
+}
+
+.text-body {
+  font-size: var(--text-body-size);
+  line-height: var(--text-body-line);
+  font-weight: var(--text-body-weight);
+  color: var(--text-primary);
+}
+
+.text-meta {
+  font-size: var(--text-meta-size);
+  line-height: var(--text-meta-line);
+  font-weight: var(--text-meta-weight);
+  color: var(--text-secondary);
+}
+
+.text-mono-code {
+  font-family: var(--font-mono);
+  font-size: var(--text-mono-code-size);
+  line-height: var(--text-mono-code-line);
+  font-weight: var(--text-mono-code-weight);
+  font-variant-numeric: tabular-nums;
+}
