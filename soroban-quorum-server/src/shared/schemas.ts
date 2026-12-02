@@ -114,6 +114,7 @@ export const createSigningRequestSchema = z
     authEntryXdrs: z.array(z.string().min(1)).optional(),
     participants: z.array(participantInputSchema).min(1),
     allowWalletMutation: z.boolean().default(false),
+    allowExternalAuthEntries: z.boolean().default(false),
     allowShortExpirationForTest: z.boolean().default(false),
   })
   .refine(

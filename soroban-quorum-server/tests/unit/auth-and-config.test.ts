@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import { buildApp } from "../../src/app.js";
 import {
   loadConfig,
@@ -19,6 +20,7 @@ import {
   listSigningRequestsQuerySchema,
   listSmartAccountsQuerySchema,
 } from "../../src/shared/schemas.js";
+import { partitionAuthorizationEntriesByAccount } from "../../src/services/co-signing-service.js";
 
 describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
   it("fails closed in production when neither OPERATOR_API_TOKEN nor ALLOW_UNAUTHENTICATED_PROXY_MODE is set", () => {
@@ -277,5 +279,78 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
     });
     expect(getAuditTrailQuerySchema.safeParse({ limit: "201" }).success).toBe(false);
     expect(getAuditTrailQuerySchema.safeParse({ offset: "-5" }).success).toBe(false);
+  });
+
+  it("partitions SmartAccount vs external contract, account, and source-account authorization entries without throwing", () => {
+    const smartAccountContractId = StrKey.encodeContract(Buffer.alloc(32, 0x11));
+    const externalContractId = StrKey.encodeContract(Buffer.alloc(32, 0x22));
+    const externalAccountAddress = Keypair.random().publicKey();
+
+    const buildRootInvocation = (targetContractId: string) =>
+      new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(targetContractId).toScAddress(),
+            functionName: "transfer",
+            args: [],
+          }),
+        ),
+        subInvocations: [],
+      });
+
+    const smartAccountEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(smartAccountContractId).toScAddress(),
+          nonce: xdr.Int64.fromString("101"),
+          signatureExpirationLedger: 200_000,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: buildRootInvocation(externalContractId),
+    });
+
+    const externalContractEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(externalContractId).toScAddress(),
+          nonce: xdr.Int64.fromString("102"),
+          signatureExpirationLedger: 200_000,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: buildRootInvocation(externalContractId),
+    });
+
+    const externalAccountEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(externalAccountAddress).toScAddress(),
+          nonce: xdr.Int64.fromString("103"),
+          signatureExpirationLedger: 200_000,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: buildRootInvocation(externalContractId),
+    });
+
+    const sourceAccountEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: buildRootInvocation(externalContractId),
+    });
+
+    const partitioned = partitionAuthorizationEntriesByAccount(
+      [smartAccountEntry, externalContractEntry, externalAccountEntry, sourceAccountEntry],
+      smartAccountContractId,
+    );
+
+    expect(partitioned.smartAccountEntries).toHaveLength(1);
+    expect(partitioned.smartAccountEntries[0]?.originalIndex).toBe(0);
+    expect(partitioned.externalEntries).toHaveLength(3);
+    expect(partitioned.externalAddresses).toEqual([
+      externalContractId,
+      externalAccountAddress,
+      "SOURCE_ACCOUNT",
+    ]);
   });
 });
