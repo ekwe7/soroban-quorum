@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
 import {
   appendAuditEvent,
@@ -200,6 +200,168 @@ export class CoSigningService {
       throw new NotFoundError(`SmartAccount ${id} not found`);
     }
     return mapSmartAccount(row);
+  }
+
+  async updateSmartAccount(
+    smartAccountId: string,
+    input: {
+      label?: string;
+      authDigestSchemeOverride?: AuthDigestScheme | null;
+      actor?: string;
+    },
+  ): Promise<SmartAccountDto> {
+    let liveWasmInspection: {
+      wasmHashHex: string | null;
+      inferredScheme: AuthDigestScheme | null;
+    } | null = null;
+
+    if (input.authDigestSchemeOverride === null) {
+      const [existingAccount] = await this.db
+        .select({
+          id: smartAccounts.id,
+          contractId: smartAccounts.contractId,
+        })
+        .from(smartAccounts)
+        .where(eq(smartAccounts.id, smartAccountId))
+        .limit(1);
+
+      if (!existingAccount) {
+        throw new NotFoundError(`SmartAccount ${smartAccountId} not found`);
+      }
+
+      const inspectedWasm = await this.rpcClient.getContractWasmHash(existingAccount.contractId);
+      if (inspectedWasm.inferredScheme === null) {
+        throw new ValidationError(
+          `Cannot clear authDigestSchemeOverride because live WASM hash ${inspectedWasm.wasmHashHex ?? "unknown"} is unrecognized; supply an explicit authDigestSchemeOverride instead.`,
+          {
+            wasmHashHex: inspectedWasm.wasmHashHex,
+          },
+        );
+      }
+      liveWasmInspection = inspectedWasm;
+    }
+
+    const operatorActor = input.actor ?? "operator";
+    const updatedTimestamp = new Date();
+
+    return this.db.transaction(async (transaction) => {
+      const [lockedAccount] = await transaction
+        .select()
+        .from(smartAccounts)
+        .where(eq(smartAccounts.id, smartAccountId))
+        .for("update");
+
+      if (!lockedAccount) {
+        throw new NotFoundError(`SmartAccount ${smartAccountId} not found`);
+      }
+
+      const nextLabel = input.label ?? lockedAccount.label;
+      let nextAuthDigestScheme: AuthDigestScheme = lockedAccount.authDigestScheme;
+      let nextSchemeOverride = lockedAccount.schemeOverride;
+      let nextWasmHash = lockedAccount.currentWasmHash;
+
+      if (
+        input.authDigestSchemeOverride === "legacy-concat" ||
+        input.authDigestSchemeOverride === "preimage-v1"
+      ) {
+        nextAuthDigestScheme = input.authDigestSchemeOverride;
+        nextSchemeOverride = true;
+      } else if (input.authDigestSchemeOverride === null && liveWasmInspection?.inferredScheme) {
+        nextAuthDigestScheme = liveWasmInspection.inferredScheme;
+        nextSchemeOverride = false;
+        nextWasmHash = liveWasmInspection.wasmHashHex;
+      }
+
+      const effectiveSchemeChanged = nextAuthDigestScheme !== lockedAccount.authDigestScheme;
+
+      const [updatedAccount] = await transaction
+        .update(smartAccounts)
+        .set({
+          label: nextLabel,
+          authDigestScheme: nextAuthDigestScheme,
+          schemeOverride: nextSchemeOverride,
+          currentWasmHash: nextWasmHash,
+          updatedAt: updatedTimestamp,
+        })
+        .where(eq(smartAccounts.id, smartAccountId))
+        .returning();
+
+      const invalidatedRequestIds: string[] = [];
+
+      if (effectiveSchemeChanged) {
+        const activeRequests = await transaction
+          .select({ id: signingRequests.id, status: signingRequests.status })
+          .from(signingRequests)
+          .where(
+            and(
+              eq(signingRequests.smartAccountId, smartAccountId),
+              inArray(signingRequests.status, ["OPEN", "READY"]),
+            ),
+          )
+          .for("update");
+
+        if (activeRequests.length > 0) {
+          const requestIdsToInvalidate = activeRequests.map((requestRow) => requestRow.id);
+
+          await transaction
+            .update(signingRequests)
+            .set({
+              status: "INVALIDATED",
+              updatedAt: updatedTimestamp,
+            })
+            .where(inArray(signingRequests.id, requestIdsToInvalidate));
+
+          await transaction
+            .update(signingSessions)
+            .set({
+              status: "CLOSED",
+              closedAt: updatedTimestamp,
+            })
+            .where(
+              and(
+                inArray(signingSessions.signingRequestId, requestIdsToInvalidate),
+                eq(signingSessions.status, "ACTIVE"),
+              ),
+            );
+
+          for (const activeRequest of activeRequests) {
+            invalidatedRequestIds.push(activeRequest.id);
+            await appendAuditEvent(transaction, {
+              entityType: "SIGNING_REQUEST",
+              entityId: activeRequest.id,
+              eventType: "SIGNING_REQUEST_INVALIDATED_SCHEME_OVERRIDE",
+              actor: operatorActor,
+              payload: {
+                smartAccountId,
+                previousStatus: activeRequest.status,
+                previousScheme: lockedAccount.authDigestScheme,
+                newScheme: nextAuthDigestScheme,
+                schemeOverride: nextSchemeOverride,
+              },
+            });
+          }
+        }
+      }
+
+      await appendAuditEvent(transaction, {
+        entityType: "SMART_ACCOUNT",
+        entityId: smartAccountId,
+        eventType: "SMART_ACCOUNT_UPDATED",
+        actor: operatorActor,
+        payload: {
+          previousLabel: lockedAccount.label,
+          newLabel: nextLabel,
+          previousScheme: lockedAccount.authDigestScheme,
+          newScheme: nextAuthDigestScheme,
+          previousSchemeOverride: lockedAccount.schemeOverride,
+          newSchemeOverride: nextSchemeOverride,
+          currentWasmHash: nextWasmHash,
+          invalidatedRequestIds,
+        },
+      });
+
+      return mapSmartAccount(updatedAccount!);
+    });
   }
 
   async createSigningRequest(input: {

@@ -2670,4 +2670,236 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("updates SmartAccount label and authDigestSchemeOverride via PATCH /v1/smart-accounts/:id with drift invalidation and recovery", async () => {
+    let mockedWasmHashHex = V08_WASM_HASH;
+    let mockedInferredScheme: "legacy-concat" | "preimage-v1" | null = "preimage-v1";
+
+    const rpcClient = createRpcHarness();
+    rpcClient.getContractWasmHash = async () => ({
+      wasmHashHex: mockedWasmHashHex,
+      inferredScheme: mockedInferredScheme,
+    });
+
+    const configuredOperatorToken = "operator-patch-account-secret-2026";
+    const application = await buildApp({
+      config: {
+        ...cfg,
+        operatorApiToken: configuredOperatorToken,
+      },
+      db: conn.db,
+      rpcClient,
+    });
+    const operatorHeaders = {
+      authorization: `Bearer ${configuredOperatorToken}`,
+      "x-quorum-actor": "treasury-admin",
+    };
+
+    // 1. Auth (401), invalid UUID (400), empty body (400), and unknown UUID (404) checks
+    const unauthenticatedPatchResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${crypto.randomUUID()}`,
+      payload: { label: "Unauthorized Rename" },
+    });
+    expect(unauthenticatedPatchResponse.statusCode).toBe(401);
+    expect(unauthenticatedPatchResponse.json().error.code).toBe("UNAUTHORIZED");
+
+    const invalidUuidPatchResponse = await application.inject({
+      method: "PATCH",
+      url: "/v1/smart-accounts/not-a-uuid",
+      headers: operatorHeaders,
+      payload: { label: "Invalid UUID Rename" },
+    });
+    expect(invalidUuidPatchResponse.statusCode).toBe(400);
+    expect(invalidUuidPatchResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const emptyPayloadPatchResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${crypto.randomUUID()}`,
+      headers: operatorHeaders,
+      payload: {},
+    });
+    expect(emptyPayloadPatchResponse.statusCode).toBe(400);
+    expect(emptyPayloadPatchResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    const unknownAccountPatchResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${crypto.randomUUID()}`,
+      headers: operatorHeaders,
+      payload: { label: "Missing Account" },
+    });
+    expect(unknownAccountPatchResponse.statusCode).toBe(404);
+    expect(unknownAccountPatchResponse.json().error.code).toBe("NOT_FOUND");
+
+    // 2. Register SmartAccount + create OPEN and READY requests with active sessions
+    const registerResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: operatorHeaders,
+      payload: {
+        contractId: SAMPLE_ACCOUNT_C,
+        label: "Initial Treasury Account",
+      },
+    });
+    expect(registerResponse.statusCode).toBe(201);
+    const createdAccount = registerResponse.json() as {
+      id: string;
+      authDigestScheme: string;
+      schemeOverride: boolean;
+    };
+    expect(createdAccount.authDigestScheme).toBe("preimage-v1");
+    expect(createdAccount.schemeOverride).toBe(false);
+
+    const signerKeypair = Keypair.random();
+    const signerPublicKeyHex = Buffer.from(signerKeypair.rawPublicKey()).toString("hex");
+
+    const createRequest = async (title: string, expirationLedger: number) => {
+      const response = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        headers: operatorHeaders,
+        payload: {
+          smartAccountId: createdAccount.id,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: signerPublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(response.statusCode).toBe(201);
+      return response.json() as {
+        id: string;
+        frozenContextHash: string;
+        entries: Array<{ authDigestHex: string }>;
+      };
+    };
+
+    const openRequest = await createRequest("Open Treasury Request", currentLedger + 400);
+    const readyRequest = await createRequest("Ready Treasury Request", currentLedger + 450);
+
+    const openSessionResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${openRequest.id}/sessions`,
+      headers: operatorHeaders,
+      payload: { createdBy: "treasury-admin" },
+    });
+    expect(openSessionResponse.statusCode).toBe(201);
+    const openSession = openSessionResponse.json() as { sessionId: string };
+
+    const readySignatureBytes = signerKeypair.sign(
+      Buffer.from(readyRequest.entries[0]!.authDigestHex, "hex"),
+    );
+    const readySignResponse = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: signerPublicKeyHex,
+        signatureHex: Buffer.from(readySignatureBytes).toString("hex"),
+        expectedFrozenContextHash: readyRequest.frozenContextHash,
+      },
+    });
+    expect(readySignResponse.statusCode).toBe(200);
+
+    // 3. Label-only update preserves OPEN/READY requests and ACTIVE sessions
+    const renameResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${createdAccount.id}`,
+      headers: operatorHeaders,
+      payload: { label: "Renamed Treasury Account" },
+    });
+    expect(renameResponse.statusCode).toBe(200);
+    expect(renameResponse.json()).toMatchObject({
+      id: createdAccount.id,
+      label: "Renamed Treasury Account",
+      authDigestScheme: "preimage-v1",
+      schemeOverride: false,
+    });
+
+    const [openAfterRename] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, openRequest.id));
+    const [readyAfterRename] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, readyRequest.id));
+    expect(openAfterRename?.status).toBe("OPEN");
+    expect(readyAfterRename?.status).toBe("READY");
+
+    // 4. Changing authDigestSchemeOverride to legacy-concat invalidates OPEN/READY requests and closes ACTIVE sessions
+    const overrideResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${createdAccount.id}`,
+      headers: operatorHeaders,
+      payload: { authDigestSchemeOverride: "legacy-concat" },
+    });
+    expect(overrideResponse.statusCode).toBe(200);
+    expect(overrideResponse.json()).toMatchObject({
+      id: createdAccount.id,
+      authDigestScheme: "legacy-concat",
+      schemeOverride: true,
+    });
+
+    const [openAfterOverride] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, openRequest.id));
+    const [readyAfterOverride] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, readyRequest.id));
+    const [sessionAfterOverride] = await conn.db
+      .select()
+      .from(signingSessions)
+      .where(eq(signingSessions.id, openSession.sessionId));
+    expect(openAfterOverride?.status).toBe("INVALIDATED");
+    expect(readyAfterOverride?.status).toBe("INVALIDATED");
+    expect(sessionAfterOverride?.status).toBe("CLOSED");
+
+    // 5. Clearing override (null) rejects with 400 when live WASM is unrecognized
+    mockedWasmHashHex = "ff".repeat(32);
+    mockedInferredScheme = null;
+    const clearUnknownWasmResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${createdAccount.id}`,
+      headers: operatorHeaders,
+      payload: { authDigestSchemeOverride: null },
+    });
+    expect(clearUnknownWasmResponse.statusCode).toBe(400);
+    expect(clearUnknownWasmResponse.json().error.code).toBe("VALIDATION_ERROR");
+
+    // 6. Clearing override (null) succeeds when live WASM resolves to a known scheme
+    mockedWasmHashHex = V08_WASM_HASH;
+    mockedInferredScheme = "preimage-v1";
+    const clearKnownWasmResponse = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${createdAccount.id}`,
+      headers: operatorHeaders,
+      payload: { authDigestSchemeOverride: null },
+    });
+    expect(clearKnownWasmResponse.statusCode).toBe(200);
+    expect(clearKnownWasmResponse.json()).toMatchObject({
+      id: createdAccount.id,
+      authDigestScheme: "preimage-v1",
+      schemeOverride: false,
+      currentWasmHash: V08_WASM_HASH,
+    });
+
+    const orderedAuditEvents = await conn.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(orderedAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

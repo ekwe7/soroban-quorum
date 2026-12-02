@@ -1,6 +1,10 @@
 import type { FastifyPluginAsync, preHandlerAsyncHookHandler } from "fastify";
 import { ValidationError } from "../shared/errors.js";
-import { parseUuidRouteParam, registerSmartAccountSchema } from "../shared/schemas.js";
+import {
+  parseUuidRouteParam,
+  registerSmartAccountSchema,
+  updateSmartAccountSchema,
+} from "../shared/schemas.js";
 import type { CoSigningService } from "../services/co-signing-service.js";
 
 export function createSmartAccountRoutes(
@@ -35,5 +39,23 @@ export function createSmartAccountRoutes(
       const smartAccountId = parseUuidRouteParam(request.params);
       return service.getSmartAccount(smartAccountId);
     });
+
+    fastifyInstance.patch<{ Params: { id: string } }>(
+      "/v1/smart-accounts/:id",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const smartAccountId = parseUuidRouteParam(request.params);
+        const parsedPayload = updateSmartAccountSchema.safeParse(request.body);
+        if (!parsedPayload.success) {
+          throw new ValidationError("Invalid smart account update payload", {
+            issues: parsedPayload.error.issues,
+          });
+        }
+        return service.updateSmartAccount(smartAccountId, {
+          ...parsedPayload.data,
+          actor: request.operatorActor,
+        });
+      },
+    );
   };
 }
