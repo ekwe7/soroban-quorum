@@ -3662,4 +3662,171 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("rejects simulated transactions with external non-SmartAccount auth entries by default and allows them with allowExternalAuthEntries=true", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    const registerResponse = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "External Auth Guard Treasury" },
+    });
+    expect(registerResponse.statusCode).toBe(201);
+    const smartAccount = registerResponse.json() as { id: string };
+
+    const externalContractId = StrKey.encodeContract(Buffer.alloc(32, 0x88));
+    const sourceKeypair = Keypair.random();
+
+    const smartAccountEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(SAMPLE_ACCOUNT_C).toScAddress(),
+          nonce: xdr.Int64.fromString("555001"),
+          signatureExpirationLedger: currentLedger + 450,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(SAMPLE_TARGET_C).toScAddress(),
+            functionName: "transfer",
+            args: [xdr.ScVal.scvU32(42)],
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+
+    const externalContractEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+        new xdr.SorobanAddressCredentials({
+          address: Address.fromString(externalContractId).toScAddress(),
+          nonce: xdr.Int64.fromString("555002"),
+          signatureExpirationLedger: currentLedger + 450,
+          signature: xdr.ScVal.scvVoid(),
+        }),
+      ),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(SAMPLE_TARGET_C).toScAddress(),
+            functionName: "transfer",
+            args: [xdr.ScVal.scvU32(42)],
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+
+    const sourceAccountEntry = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsSourceAccount(),
+      rootInvocation: new xdr.SorobanAuthorizedInvocation({
+        function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+          new xdr.InvokeContractArgs({
+            contractAddress: Address.fromString(SAMPLE_TARGET_C).toScAddress(),
+            functionName: "transfer",
+            args: [xdr.ScVal.scvU32(42)],
+          }),
+        ),
+        subInvocations: [],
+      }),
+    });
+
+    const multiAuthTransactionXdr = new TransactionBuilder(
+      {
+        accountId: () => sourceKeypair.publicKey(),
+        sequenceNumber: () => "1",
+        incrementSequenceNumber: () => {},
+      },
+      { fee: "100", networkPassphrase: Networks.TESTNET },
+    )
+      .addOperation(
+        Operation.invokeHostFunction({
+          func: xdr.HostFunction.hostFunctionTypeInvokeContract(
+            new xdr.InvokeContractArgs({
+              contractAddress: Address.fromString(SAMPLE_TARGET_C).toScAddress(),
+              functionName: "transfer",
+              args: [xdr.ScVal.scvU32(42)],
+            }),
+          ),
+          auth: [smartAccountEntry, externalContractEntry, sourceAccountEntry],
+        }),
+      )
+      .setTimeout(60)
+      .build()
+      .toXDR();
+
+    const signerKeypair = Keypair.random();
+    const signerPublicKeyHex = Buffer.from(signerKeypair.rawPublicKey()).toString("hex");
+    const basePayload = {
+      smartAccountId: smartAccount.id,
+      title: "Multi-Contract Auth Guard Request",
+      requiredThreshold: 1,
+      contextRuleIds: [0],
+      simulatedTransactionXdr: multiAuthTransactionXdr,
+      participants: [
+        {
+          signerType: "ED25519_EXTERNAL",
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: signerPublicKeyHex,
+        },
+      ],
+    };
+
+    // 1. Default (omitted allowExternalAuthEntries) -> 400 VALIDATION_ERROR with externalAuthAddresses
+    const blockedResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: basePayload,
+    });
+    expect(blockedResponse.statusCode).toBe(400);
+    const blockedBody = blockedResponse.json() as {
+      error: {
+        code: string;
+        details?: { externalAuthAddresses?: string[]; externalAuthEntryCount?: number };
+      };
+    };
+    expect(blockedBody.error.code).toBe("VALIDATION_ERROR");
+    expect(blockedBody.error.details?.externalAuthEntryCount).toBe(2);
+    expect(blockedBody.error.details?.externalAuthAddresses).toEqual([
+      externalContractId,
+      "SOURCE_ACCOUNT",
+    ]);
+
+    // 2. Explicit allowExternalAuthEntries: true -> 201 freezing only the SmartAccount entry + audited
+    const allowedResponse = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      payload: {
+        ...basePayload,
+        allowExternalAuthEntries: true,
+      },
+    });
+    expect(allowedResponse.statusCode).toBe(201);
+    const createdRequest = allowedResponse.json() as {
+      id: string;
+      entries: Array<{ entryIndex: number }>;
+    };
+    expect(createdRequest.entries).toHaveLength(1);
+
+    const orderedAuditEvents = await conn.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+    const createdAuditEvent = orderedAuditEvents.find(
+      (eventRow) =>
+        eventRow.entityId === createdRequest.id &&
+        eventRow.eventType === "SIGNING_REQUEST_CREATED",
+    );
+    expect(createdAuditEvent?.payload).toMatchObject({
+      allowExternalAuthEntries: true,
+      externalAuthEntryCount: 2,
+      entryCount: 1,
+    });
+    expect(verifyAuditChain(orderedAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
 });

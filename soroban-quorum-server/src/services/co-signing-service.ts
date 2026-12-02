@@ -433,6 +433,7 @@ export class CoSigningService {
         }
     >;
     allowWalletMutation: boolean;
+    allowExternalAuthEntries?: boolean;
     allowShortExpirationForTest: boolean;
     actor?: string;
   }): Promise<SigningRequestDetailDto> {
@@ -468,9 +469,22 @@ export class CoSigningService {
       rawAuthEntries = (input.authEntryXdrs ?? []).map(parseAuthEntryXdr);
     }
 
-    const accountEntries = rawAuthEntries
-      .map((entry, idx) => ({ entry, originalIndex: idx, addr: getAuthEntryAddress(entry) }))
-      .filter((item) => item.addr === account.contractId);
+    const {
+      smartAccountEntries: accountEntries,
+      externalEntries,
+      externalAddresses,
+    } = partitionAuthorizationEntriesByAccount(rawAuthEntries, account.contractId);
+
+    const allowExternalAuthEntries = Boolean(input.allowExternalAuthEntries);
+    if (externalEntries.length > 0 && !allowExternalAuthEntries) {
+      throw new ValidationError(
+        `Transaction contains ${externalEntries.length} external SorobanAuthorizationEntry item(s) not targeting registered smart account ${account.contractId}. Re-submit with allowExternalAuthEntries=true to explicitly ignore non-smart-account authorizations.`,
+        {
+          externalAuthAddresses: externalAddresses,
+          externalAuthEntryCount: externalEntries.length,
+        },
+      );
+    }
 
     if (accountEntries.length === 0) {
       throw new ValidationError(
@@ -650,6 +664,8 @@ export class CoSigningService {
             minExpirationLedger,
             entryCount: normalizedEntries.length,
             walletMutations,
+            allowExternalAuthEntries,
+            externalAuthEntryCount: externalEntries.length,
           },
         });
       })
@@ -2304,6 +2320,77 @@ export class CoSigningService {
       events: paginatedEvents,
     };
   }
+}
+
+/**
+ * Partitions extracted Soroban authorization entries into entries targeting the
+ * registered SmartAccount versus external contracts/accounts (including source-account
+ * credentials without throwing).
+ */
+export function partitionAuthorizationEntriesByAccount(
+  extractedEntries: readonly xdr.SorobanAuthorizationEntry[],
+  smartAccountContractId: string,
+): {
+  smartAccountEntries: Array<{
+    entry: xdr.SorobanAuthorizationEntry;
+    originalIndex: number;
+    credentialAddress: string;
+  }>;
+  externalEntries: Array<{
+    entry: xdr.SorobanAuthorizationEntry;
+    originalIndex: number;
+    credentialAddress: string;
+  }>;
+  externalAddresses: string[];
+} {
+  const smartAccountEntries: Array<{
+    entry: xdr.SorobanAuthorizationEntry;
+    originalIndex: number;
+    credentialAddress: string;
+  }> = [];
+  const externalEntries: Array<{
+    entry: xdr.SorobanAuthorizationEntry;
+    originalIndex: number;
+    credentialAddress: string;
+  }> = [];
+  const externalAddressSet = new Set<string>();
+
+  for (let entryIndex = 0; entryIndex < extractedEntries.length; entryIndex += 1) {
+    const authorizationEntry = extractedEntries[entryIndex]!;
+    const credentialType = authorizationEntry.credentials.type;
+
+    if (credentialType === "sorobanCredentialsSourceAccount") {
+      externalEntries.push({
+        entry: authorizationEntry,
+        originalIndex: entryIndex,
+        credentialAddress: "SOURCE_ACCOUNT",
+      });
+      externalAddressSet.add("SOURCE_ACCOUNT");
+      continue;
+    }
+
+    const credentialAddress = getAuthEntryAddress(authorizationEntry);
+    if (credentialAddress === smartAccountContractId) {
+      smartAccountEntries.push({
+        entry: authorizationEntry,
+        originalIndex: entryIndex,
+        credentialAddress,
+      });
+    } else {
+      externalEntries.push({
+        entry: authorizationEntry,
+        originalIndex: entryIndex,
+        credentialAddress,
+      });
+      externalAddressSet.add(credentialAddress);
+    }
+  }
+
+  return {
+    smartAccountEntries,
+    externalEntries,
+    externalAddresses: Array.from(externalAddressSet),
+  };
 }
 
 /**
