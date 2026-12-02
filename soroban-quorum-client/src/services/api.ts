@@ -1,61 +1,397 @@
 import type {
-  SigningRequestDetail,
-  SigningRequestSummary,
-  SmartAccountItem,
+  ApiErrorEnvelope,
+  AssembleAuthorizationResponse,
+  AuditTrailQuery,
+  AuditTrailResponse,
+  CreateSigningRequestPayload,
+  CreateSigningSessionPayload,
+  HealthResponse,
+  ListSigningRequestsQuery,
+  ListSmartAccountsQuery,
+  PaginatedSigningRequestsResponse,
+  PaginatedSmartAccountsResponse,
+  PublicRuntimeConfigDto,
+  ReadyResponse,
+  ReasonActionPayload,
+  RegisterSmartAccountPayload,
+  ResimulatePayload,
+  ResimulateTransactionResponse,
+  SigningRequestDetailDto,
+  SigningSessionDto,
+  SmartAccountDto,
+  SubmitSignaturePayload,
+  SubmitTransactionPayload,
+  SubmitTransactionResponse,
+  UpdateSmartAccountPayload,
 } from "../types/api";
+import { isValidUuid } from "../utils/validation";
+import { ApiClientError } from "./apiErrors";
 
-export type { SigningRequestDetail, SigningRequestSummary, SmartAccountItem };
+const DEFAULT_API_BASE_URL = import.meta.env?.VITE_API_BASE_URL?.trim() || "http://localhost:3001";
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_SUBMIT_TIMEOUT_MS = 60_000;
 
-const API_BASE =
-  (import.meta as { env?: Record<string, string> }).env?.VITE_API_BASE_URL ??
-  "http://localhost:3001";
-
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers ?? {}),
-    },
-  });
-  const body = await res.json();
-  if (!res.ok) {
-    throw new Error(body?.error?.message ?? `HTTP ${res.status}`);
-  }
-  return body as T;
+export interface ApiCredentialsSnapshot {
+  token: string | null;
+  actorLabel?: string;
 }
 
-export const apiClient = {
-  getReady: () => request<{ status: string; rpcLatestLedger?: number }>("/ready"),
-  listSmartAccounts: () => request<{ accounts: SmartAccountItem[] }>("/v1/smart-accounts"),
-  registerSmartAccount: (payload: { contractId: string; label: string }) =>
-    request<SmartAccountItem>("/v1/smart-accounts", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
-  listRequests: () => request<{ requests: SigningRequestSummary[] }>("/v1/signing-requests"),
-  getRequest: (id: string) => request<SigningRequestDetail>(`/v1/signing-requests/${id}`),
-  assemble: (id: string) =>
-    request<{ assembledAuthEntryXdrs: string[]; frozenContextHash: string }>(
-      `/v1/signing-requests/${id}/assemble`,
-      { method: "POST", body: JSON.stringify({}) },
-    ),
-  resimulate: (id: string, feePayerAddress: string) =>
-    request<{ assembledTransactionXdr: string; minResourceFee: string; latestLedger: number }>(
-      `/v1/signing-requests/${id}/resimulate`,
-      { method: "POST", body: JSON.stringify({ feePayerAddress }) },
-    ),
-  submitEd25519Signature: (
-    id: string,
-    payload: {
-      expectedFrozenContextHash: string;
-      verifierAddress: string;
-      publicKeyHex: string;
-      signatureHex: string;
+export interface ApiClientConfig {
+  baseUrl?: string;
+  defaultTimeoutMs?: number;
+  submitTimeoutMs?: number;
+  getCredentials?: () => ApiCredentialsSnapshot;
+  onUnauthorized?: () => void;
+  fetchImplementation?: typeof fetch;
+}
+
+function normalizeBaseUrl(rawBaseUrl: string): string {
+  return rawBaseUrl.replace(/\/+$/, "");
+}
+
+function assertValidUuid(candidate: string, parameterName: string): void {
+  if (!isValidUuid(candidate)) {
+    throw new ApiClientError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: `${parameterName} must be a valid UUID`,
+    });
+  }
+}
+
+function buildQueryString(queryParameters: Record<string, string | number | undefined>): string {
+  const searchParams = new URLSearchParams();
+  for (const [parameterKey, parameterValue] of Object.entries(queryParameters)) {
+    if (parameterValue !== undefined && String(parameterValue).length > 0) {
+      searchParams.set(parameterKey, String(parameterValue));
+    }
+  }
+  const serializedParams = searchParams.toString();
+  return serializedParams.length > 0 ? `?${serializedParams}` : "";
+}
+
+function inferErrorCodeFromStatus(httpStatus: number): string {
+  switch (httpStatus) {
+    case 400:
+      return "VALIDATION_ERROR";
+    case 401:
+      return "UNAUTHORIZED";
+    case 403:
+      return "FORBIDDEN";
+    case 404:
+      return "NOT_FOUND";
+    case 409:
+      return "CONFLICT";
+    case 410:
+      return "EXPIRED_AUTHORIZATION";
+    case 422:
+      return "AUTHORIZATION_INTEGRITY_ERROR";
+    case 502:
+      return "BAD_GATEWAY";
+    case 503:
+      return "SERVICE_UNAVAILABLE";
+    default:
+      return httpStatus >= 500 ? "INTERNAL_ERROR" : "HTTP_ERROR";
+  }
+}
+
+function isApiErrorEnvelope(parsedBody: unknown): parsedBody is ApiErrorEnvelope {
+  if (typeof parsedBody !== "object" || parsedBody === null || !("error" in parsedBody)) {
+    return false;
+  }
+  const nestedError = (parsedBody as { error?: unknown }).error;
+  return typeof nestedError === "object" && nestedError !== null && "message" in nestedError;
+}
+
+export function createApiClient(config: ApiClientConfig = {}) {
+  const baseUrl = normalizeBaseUrl(config.baseUrl ?? DEFAULT_API_BASE_URL);
+  const defaultTimeoutMs = config.defaultTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  const submitTimeoutMs = config.submitTimeoutMs ?? DEFAULT_SUBMIT_TIMEOUT_MS;
+
+  async function executeRequest<TResponse>(
+    path: string,
+    options: {
+      method?: "GET" | "POST" | "PATCH";
+      body?: unknown;
+      timeoutMs?: number;
+    } = {},
+  ): Promise<TResponse> {
+    const resolvedFetch = config.fetchImplementation ?? globalThis.fetch;
+    const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    const abortController = new AbortController();
+    const timeoutHandle = setTimeout(() => {
+      abortController.abort();
+    }, timeoutMs);
+
+    const requestHeaders: Record<string, string> = {
+      Accept: "application/json",
+    };
+
+    if (options.body !== undefined) {
+      requestHeaders["Content-Type"] = "application/json";
+    }
+
+    const credentials = config.getCredentials?.();
+    const bearerToken = credentials?.token?.trim() ?? "";
+    if (bearerToken.length > 0) {
+      requestHeaders["Authorization"] = `Bearer ${bearerToken}`;
+    }
+
+    const actorLabel = credentials?.actorLabel?.trim() ?? "";
+    if (actorLabel.length > 0) {
+      requestHeaders["x-quorum-actor"] = actorLabel;
+    }
+
+    let response: Response;
+    try {
+      response = await resolvedFetch(`${baseUrl}${path}`, {
+        method: options.method ?? "GET",
+        headers: requestHeaders,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: abortController.signal,
+      });
+    } catch (transportError) {
+      if (transportError instanceof Error && transportError.name === "AbortError") {
+        throw new ApiClientError({
+          status: 0,
+          code: "TIMEOUT",
+          message: `Request timed out after ${timeoutMs}ms`,
+          isTimeout: true,
+        });
+      }
+
+      const networkMessage =
+        transportError instanceof Error && transportError.message
+          ? transportError.message
+          : "Network request failed";
+      throw new ApiClientError({
+        status: 0,
+        code: "NETWORK_ERROR",
+        message: networkMessage,
+        isNetworkError: true,
+      });
+    } finally {
+      clearTimeout(timeoutHandle);
+    }
+
+    const rawResponseText = await response.text();
+    let parsedBody: unknown = null;
+
+    if (rawResponseText.trim().length > 0) {
+      try {
+        parsedBody = JSON.parse(rawResponseText);
+      } catch {
+        throw new ApiClientError({
+          status: response.status || 502,
+          code: response.status >= 500 ? "BAD_GATEWAY" : "INVALID_RESPONSE",
+          message: `Expected JSON response from API (HTTP ${response.status})`,
+        });
+      }
+    }
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        config.onUnauthorized?.();
+      }
+
+      if (isApiErrorEnvelope(parsedBody)) {
+        throw new ApiClientError({
+          status: response.status,
+          code: parsedBody.error.code || inferErrorCodeFromStatus(response.status),
+          message: String(parsedBody.error.message || `HTTP ${response.status}`),
+          details: parsedBody.error.details,
+        });
+      }
+
+      const readinessErrorMessage =
+        typeof parsedBody === "object" &&
+        parsedBody !== null &&
+        "error" in parsedBody &&
+        typeof (parsedBody as { error?: unknown }).error === "string"
+          ? (parsedBody as { error: string }).error
+          : `HTTP ${response.status}`;
+
+      throw new ApiClientError({
+        status: response.status,
+        code: inferErrorCodeFromStatus(response.status),
+        message: readinessErrorMessage,
+      });
+    }
+
+    return parsedBody as TResponse;
+  }
+
+  return {
+    getHealth: () => executeRequest<HealthResponse>("/health"),
+
+    getReady: () => executeRequest<ReadyResponse>("/ready"),
+
+    getPublicConfig: () => executeRequest<PublicRuntimeConfigDto>("/v1/config"),
+
+    listSmartAccounts: (query: ListSmartAccountsQuery = {}) => {
+      const queryString = buildQueryString({
+        limit: query.limit,
+        offset: query.offset,
+        search: query.search,
+      });
+      return executeRequest<PaginatedSmartAccountsResponse>(`/v1/smart-accounts${queryString}`);
     },
-  ) =>
-    request<SigningRequestDetail>(`/v1/signing-requests/${id}/signatures`, {
-      method: "POST",
-      body: JSON.stringify({ signerType: "ED25519_EXTERNAL", ...payload }),
-    }),
-};
+
+    getSmartAccount: async (smartAccountId: string) => {
+      assertValidUuid(smartAccountId, "smartAccountId");
+      return executeRequest<SmartAccountDto>(`/v1/smart-accounts/${smartAccountId}`);
+    },
+
+    registerSmartAccount: (payload: RegisterSmartAccountPayload) =>
+      executeRequest<SmartAccountDto>("/v1/smart-accounts", {
+        method: "POST",
+        body: payload,
+      }),
+
+    updateSmartAccount: async (smartAccountId: string, payload: UpdateSmartAccountPayload) => {
+      assertValidUuid(smartAccountId, "smartAccountId");
+      return executeRequest<SmartAccountDto>(`/v1/smart-accounts/${smartAccountId}`, {
+        method: "PATCH",
+        body: payload,
+      });
+    },
+
+    listSigningRequests: async (query: ListSigningRequestsQuery = {}) => {
+      if (query.smartAccountId !== undefined) {
+        assertValidUuid(query.smartAccountId, "smartAccountId");
+      }
+      const queryString = buildQueryString({
+        limit: query.limit,
+        offset: query.offset,
+        status: query.status,
+        smartAccountId: query.smartAccountId,
+        search: query.search,
+      });
+      return executeRequest<PaginatedSigningRequestsResponse>(`/v1/signing-requests${queryString}`);
+    },
+
+    getSigningRequest: async (signingRequestId: string) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SigningRequestDetailDto>(`/v1/signing-requests/${signingRequestId}`);
+    },
+
+    createSigningRequest: (payload: CreateSigningRequestPayload) =>
+      executeRequest<SigningRequestDetailDto>("/v1/signing-requests", {
+        method: "POST",
+        body: payload,
+      }),
+
+    createSigningSession: async (
+      signingRequestId: string,
+      body: CreateSigningSessionPayload = {},
+    ) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SigningSessionDto>(
+        `/v1/signing-requests/${signingRequestId}/sessions`,
+        {
+          method: "POST",
+          body,
+        },
+      );
+    },
+
+    closeSigningSession: async (
+      signingRequestId: string,
+      sessionId: string,
+      body: ReasonActionPayload = {},
+    ) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      assertValidUuid(sessionId, "sessionId");
+      return executeRequest<SigningSessionDto>(
+        `/v1/signing-requests/${signingRequestId}/sessions/${sessionId}/close`,
+        {
+          method: "POST",
+          body,
+        },
+      );
+    },
+
+    submitSignature: async (signingRequestId: string, payload: SubmitSignaturePayload) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SigningRequestDetailDto>(
+        `/v1/signing-requests/${signingRequestId}/signatures`,
+        {
+          method: "POST",
+          body: payload,
+        },
+      );
+    },
+
+    assembleAuthorization: async (signingRequestId: string, sessionId?: string) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      if (sessionId !== undefined) {
+        assertValidUuid(sessionId, "sessionId");
+      }
+      return executeRequest<AssembleAuthorizationResponse>(
+        `/v1/signing-requests/${signingRequestId}/assemble`,
+        {
+          method: "POST",
+          body: sessionId !== undefined ? { sessionId } : {},
+        },
+      );
+    },
+
+    resimulateTransaction: async (signingRequestId: string, payload: ResimulatePayload) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<ResimulateTransactionResponse>(
+        `/v1/signing-requests/${signingRequestId}/resimulate`,
+        {
+          method: "POST",
+          body: payload,
+        },
+      );
+    },
+
+    submitTransaction: async (signingRequestId: string, payload: SubmitTransactionPayload) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SubmitTransactionResponse>(
+        `/v1/signing-requests/${signingRequestId}/submit`,
+        {
+          method: "POST",
+          body: payload,
+          timeoutMs: submitTimeoutMs,
+        },
+      );
+    },
+
+    cancelSigningRequest: async (signingRequestId: string, body: ReasonActionPayload = {}) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SigningRequestDetailDto>(
+        `/v1/signing-requests/${signingRequestId}/cancel`,
+        {
+          method: "POST",
+          body,
+        },
+      );
+    },
+
+    retrySigningRequest: async (signingRequestId: string, body: ReasonActionPayload = {}) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      return executeRequest<SigningRequestDetailDto>(
+        `/v1/signing-requests/${signingRequestId}/retry`,
+        {
+          method: "POST",
+          body,
+        },
+      );
+    },
+
+    getAuditTrail: async (signingRequestId: string, query: AuditTrailQuery = {}) => {
+      assertValidUuid(signingRequestId, "signingRequestId");
+      const queryString = buildQueryString({
+        limit: query.limit,
+        offset: query.offset,
+      });
+      return executeRequest<AuditTrailResponse>(
+        `/v1/signing-requests/${signingRequestId}/audit${queryString}`,
+      );
+    },
+  };
+}
+
+export const apiClient = createApiClient();
