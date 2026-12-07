@@ -3,6 +3,7 @@ import { AppShell } from "./components/layout/AppShell";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
+import { AppShell } from "./components/AppShell";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 
 export function AppRoutes() {
@@ -20,6 +21,32 @@ export function AppRoutes() {
           }
         />
         <Route
+          path="/accounts"
+          element={
+            <RoutePlaceholder
+              routeId="accounts-list"
+              title="Smart Accounts"
+              description="Registered Soroban SmartAccount contracts, WASM hashes, and auth digest schemes."
+            />
+          }
+        />
+        <Route
+          path="/accounts/:accountId"
+          element={
+            <RoutePlaceholder
+              routeId="account-detail"
+              title="Smart Account Detail"
+              description="Contract metadata, digest scheme diagnostics, and associated signing requests."
+            />
+          }
+        />
+        <Route
+          path="/requests"
+          element={
+            <RoutePlaceholder
+              routeId="requests-list"
+              title="Signing Requests"
+              description="Operational queue of multi-party authorization requests across lifecycle states."
           path="/accounts"
           element={
             <RoutePlaceholder
@@ -156,4 +183,17 @@ export function App() {
   }
 
   return <BrowserRouter>{applicationTree}</BrowserRouter>;
+
+export function App() {
+  const hasRouterContext = useInRouterContext();
+
+  if (hasRouterContext) {
+    return <AppRoutes />;
+  }
+
+  return (
+    <BrowserRouter>
+      <AppRoutes />
+    </BrowserRouter>
+  );
 }
