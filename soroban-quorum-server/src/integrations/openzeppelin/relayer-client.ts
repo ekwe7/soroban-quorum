@@ -5,6 +5,27 @@ export interface RelayerSubmissionConfig {
   apiKey?: string;
 }
 
+export type RelayerTransactionStatus = "PENDING" | "CONFIRMED" | "FAILED";
+
+export interface RelayerTransactionStatusOutcome {
+  status: RelayerTransactionStatus;
+  txHash?: string;
+  ledgerNumber?: number | null;
+  errorMessage?: string;
+}
+
+interface RelayerStatusPayload {
+  status?: string;
+  hash?: string;
+  txHash?: string;
+  transactionId?: string;
+  ledger?: number;
+  ledgerNumber?: number;
+  statusReason?: string;
+  error?: string;
+  errorMessage?: string;
+}
+
 export class OpenZeppelinRelayerClient {
   readonly url: string;
   private readonly apiKey?: string;
@@ -53,6 +74,96 @@ export class OpenZeppelinRelayerClient {
     return {
       txHash,
       transactionId: body.data?.transactionId ?? body.transactionId,
+    };
+  }
+
+  /**
+   * Polls OpenZeppelin Relayer for the current lifecycle status of a submitted transaction.
+   * Returns PENDING on 404 or transient 5xx responses so the worker retries on the next tick.
+   */
+  async getTransactionStatus(
+    relayerTransactionId: string,
+  ): Promise<RelayerTransactionStatusOutcome> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+    };
+    if (this.apiKey) {
+      headers.Authorization = `Bearer ${this.apiKey}`;
+    }
+
+    const statusUrl = `${this.url}/${encodeURIComponent(relayerTransactionId)}`;
+    let response: Response;
+    try {
+      response = await fetch(statusUrl, {
+        method: "GET",
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (networkError) {
+      const errorMessage =
+        networkError instanceof Error ? networkError.message : String(networkError);
+      throw new BlockchainSubmissionError(
+        `OpenZeppelin Relayer status request failed: ${errorMessage.slice(0, 300)}`,
+      );
+    }
+
+    if (response.status === 404 || response.status >= 500) {
+      return { status: "PENDING" };
+    }
+
+    if (!response.ok) {
+      const responseText = await response.text().catch(() => "");
+      throw new BlockchainSubmissionError(
+        `OpenZeppelin Relayer status check returned HTTP ${response.status}: ${responseText.slice(0, 300)}`,
+      );
+    }
+
+    const responseBody = (await response.json()) as {
+      data?: RelayerStatusPayload;
+    } & RelayerStatusPayload;
+    const payload: RelayerStatusPayload = responseBody.data ?? responseBody;
+    const normalizedStatus = String(payload.status ?? "").trim().toLowerCase();
+    const resolvedTxHash = payload.hash ?? payload.txHash ?? undefined;
+    const resolvedLedger =
+      typeof payload.ledger === "number"
+        ? payload.ledger
+        : typeof payload.ledgerNumber === "number"
+          ? payload.ledgerNumber
+          : null;
+    const resolvedError = payload.statusReason ?? payload.errorMessage ?? payload.error;
+
+    if (
+      normalizedStatus === "confirmed" ||
+      normalizedStatus === "mined" ||
+      normalizedStatus === "completed" ||
+      normalizedStatus === "success"
+    ) {
+      return {
+        status: "CONFIRMED",
+        txHash: resolvedTxHash,
+        ledgerNumber: resolvedLedger,
+      };
+    }
+
+    if (
+      normalizedStatus === "failed" ||
+      normalizedStatus === "reverted" ||
+      normalizedStatus === "expired" ||
+      normalizedStatus === "cancelled" ||
+      normalizedStatus === "rejected"
+    ) {
+      return {
+        status: "FAILED",
+        txHash: resolvedTxHash,
+        ledgerNumber: resolvedLedger,
+        errorMessage: resolvedError ?? `Relayer transaction ${normalizedStatus}`,
+      };
+    }
+
+    return {
+      status: "PENDING",
+      txHash: resolvedTxHash,
+      ledgerNumber: resolvedLedger,
     };
   }
 }
