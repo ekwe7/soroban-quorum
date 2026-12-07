@@ -3,22 +3,14 @@ import { AppShell } from "./components/layout/AppShell";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
+import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 
 export function AppRoutes() {
   return (
     <Routes>
       <Route element={<AppShell />}>
-        <Route
-          path="/"
-          element={
-            <RoutePlaceholder
-              routeId="overview"
-              title="Operational Overview"
-              description="Dashboard summary of RPC readiness, pending quorum requests, and recent outcomes."
-            />
-          }
-        />
+        <Route path="/" element={<DashboardPage />} />
         <Route
           path="/accounts"
           element={
