@@ -4,6 +4,7 @@ import {
   GENESIS_AUDIT_HASH,
   computeAuditEventHash,
   verifyAuditChain,
+  verifyAuditChainInBatches,
   type AuditEventRecord,
 } from "../../src/modules/audit/index.js";
 
@@ -68,5 +69,36 @@ describe("@soroban-quorum/database audit hash chain", () => {
     const result = verifyAuditChain(tampered);
     expect(result.valid).toBe(false);
     expect(result.brokenAtSeq).toBe(1);
+  });
+
+  it("supports checkpoint continuation and bounded multi-batch verification", async () => {
+    const events = buildChain();
+    // Verifying only tail [seq=2] starting from seq=1's hash succeeds
+    expect(verifyAuditChain([events[1]], events[0].eventHash)).toEqual({ valid: true });
+
+    // Simulate cursor-paginated DB select in verifyAuditChainInBatches with batchSize=1
+    let selectCalls = 0;
+    const mockDb = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            orderBy: () => ({
+              limit: async (limitCount: number) => {
+                expect(limitCount).toBe(1);
+                const row = events[selectCalls];
+                selectCalls += 1;
+                return row ? [row] : [];
+              },
+            }),
+          }),
+        }),
+      }),
+    };
+
+    const result = await verifyAuditChainInBatches(mockDb as never, { batchSize: 1 });
+    expect(result.valid).toBe(true);
+    expect(result.verifiedThroughSeq).toBe(2);
+    expect(result.lastVerifiedHash).toBe(events[1].eventHash);
+    expect(result.batchesProcessed).toBe(2);
   });
 });

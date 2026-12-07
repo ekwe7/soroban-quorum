@@ -11,7 +11,9 @@ import {
 } from "@stellar/stellar-sdk";
 import { loadConfig } from "../../src/config/index.js";
 import {
+  advanceAuditCheckpoint,
   asc,
+  auditCheckpoints,
   auditEvents,
   createDatabase,
   eq,
@@ -19,6 +21,8 @@ import {
   smartAccounts,
   transactionAttempts,
   verifyAuditChain,
+  verifyAuditChainFromLatestCheckpoint,
+  verifyAuditChainInBatches,
   type DatabaseConnection,
 } from "../../src/database/index.js";
 import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
@@ -102,6 +106,7 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
   beforeEach(async () => {
     currentLedger = 100_000;
     liveWasmHash = V08_WASM_HASH;
+    await conn.db.delete(auditCheckpoints);
     await conn.db.delete(auditEvents);
     await conn.db.delete(smartAccounts);
   });
@@ -582,5 +587,86 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
     ]);
     expect(firstApplied).toEqual([]);
     expect(secondApplied).toEqual([]);
+  });
+
+  it("B4-07: verifies audit chain in bounded batches from checkpoints and detects post-checkpoint tampering", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({
+      config: { ...cfg, rateLimitMax: 0 },
+      db: conn.db,
+      rpcClient,
+    });
+
+    try {
+      const registerOne = await application.inject({
+        method: "POST",
+        url: "/v1/smart-accounts",
+        payload: {
+          contractId: SAMPLE_ACCOUNT_C,
+          label: "Checkpoint Account 1",
+          networkPassphrase: cfg.stellarNetworkPassphrase,
+          wasmHash: "a".repeat(64),
+          authDigestScheme: "preimage-v1",
+          signersJson: [{ id: "s1", type: "ED25519", label: "S1" }],
+          thresholdPolicyJson: { threshold: 1 },
+        },
+      });
+      expect(registerOne.statusCode).toBe(201);
+
+      const batchCheck = await verifyAuditChainInBatches(conn.db, { batchSize: 1 });
+      expect(batchCheck.valid).toBe(true);
+      expect(batchCheck.batchesProcessed).toBeGreaterThanOrEqual(1);
+
+      const checkpointResult = await advanceAuditCheckpoint(conn.db, { batchSize: 1 });
+      expect(checkpointResult.valid).toBe(true);
+      expect(checkpointResult.checkpointCreated).toBe(true);
+
+      const registerTwo = await application.inject({
+        method: "POST",
+        url: "/v1/smart-accounts",
+        payload: {
+          contractId: SAMPLE_TARGET_C,
+          label: "Checkpoint Account 2",
+          networkPassphrase: cfg.stellarNetworkPassphrase,
+          wasmHash: "b".repeat(64),
+          authDigestScheme: "preimage-v1",
+          signersJson: [{ id: "s2", type: "ED25519", label: "S2" }],
+          thresholdPolicyJson: { threshold: 1 },
+        },
+      });
+      expect(registerTwo.statusCode).toBe(201);
+      const secondAccountId = registerTwo.json().id as string;
+
+      const validAuditRes = await application.inject({
+        method: "GET",
+        url: "/v1/audit",
+      });
+      expect(validAuditRes.statusCode).toBe(200);
+      expect(validAuditRes.json().chainValid).toBe(true);
+
+      // Tamper with post-checkpoint event -> incremental verification must catch it
+      await conn.db
+        .update(auditEvents)
+        .set({ actor: "tampered-post-checkpoint" })
+        .where(eq(auditEvents.entityId, secondAccountId));
+
+      const tamperedAuditRes = await application.inject({
+        method: "GET",
+        url: "/v1/audit",
+      });
+      expect(tamperedAuditRes.statusCode).toBe(200);
+      expect(tamperedAuditRes.json().chainValid).toBe(false);
+      expect(tamperedAuditRes.json().chainIntegrity.brokenAtSeq).toBeGreaterThan(
+        checkpointResult.verifiedThroughSeq,
+      );
+
+      const fullVerifyRes = await verifyAuditChainFromLatestCheckpoint(conn.db, {
+        fullVerify: true,
+        batchSize: 1,
+      });
+      expect(fullVerifyRes.valid).toBe(false);
+    } finally {
+      await application.close();
+    }
   });
 });

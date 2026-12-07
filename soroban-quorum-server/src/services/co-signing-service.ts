@@ -12,7 +12,7 @@ import {
   signingSessions,
   smartAccounts,
   transactionAttempts,
-  verifyAuditChain,
+  verifyAuditChainFromLatestCheckpoint,
   type QuorumDb,
 } from "../database/index.js";
 import {
@@ -2335,7 +2335,7 @@ export class CoSigningService {
 
   async getAuditTrail(
     signingRequestId: string,
-    queryOptions: { limit?: number; offset?: number } = {},
+    queryOptions: { limit?: number; offset?: number; fullVerify?: boolean } = {},
   ) {
     const resolvedLimit = queryOptions.limit ?? 100;
     const resolvedOffset = queryOptions.offset ?? 0;
@@ -2349,35 +2349,47 @@ export class CoSigningService {
       throw new NotFoundError(`SigningRequest ${signingRequestId} not found`);
     }
 
-    const orderedAuditEvents = await this.db
+    const verification = await verifyAuditChainFromLatestCheckpoint(this.db, {
+      fullVerify: queryOptions.fullVerify,
+    });
+    const chainIntegrity = {
+      valid: verification.valid,
+      ...(verification.brokenAtSeq !== undefined ? { brokenAtSeq: verification.brokenAtSeq } : {}),
+      ...(verification.reason !== undefined ? { reason: verification.reason } : {}),
+    };
+
+    const [totalRow] = await this.db
+      .select({ totalCount: count() })
+      .from(auditEvents)
+      .where(eq(auditEvents.entityId, signingRequestId));
+    const total = Number(totalRow?.totalCount ?? 0);
+
+    const pagedRows = await this.db
       .select()
       .from(auditEvents)
-      .orderBy(asc(auditEvents.seq));
+      .where(eq(auditEvents.entityId, signingRequestId))
+      .orderBy(asc(auditEvents.seq))
+      .limit(resolvedLimit)
+      .offset(resolvedOffset);
 
-    const chainIntegrity = verifyAuditChain(orderedAuditEvents);
-    const matchingRequestEvents = orderedAuditEvents.filter(
-      (auditEventRow) => auditEventRow.entityId === signingRequestId,
-    );
-    const paginatedEvents = matchingRequestEvents
-      .slice(resolvedOffset, resolvedOffset + resolvedLimit)
-      .map((auditEventRow) => ({
-        id: auditEventRow.id,
-        seq: auditEventRow.seq,
-        entityType: auditEventRow.entityType,
-        entityId: auditEventRow.entityId,
-        eventType: auditEventRow.eventType,
-        actor: auditEventRow.actor,
-        payload: auditEventRow.payload,
-        prevEventHash: auditEventRow.prevEventHash,
-        eventHash: auditEventRow.eventHash,
-        createdAt: auditEventRow.createdAt.toISOString(),
-      }));
+    const paginatedEvents = pagedRows.map((auditEventRow) => ({
+      id: auditEventRow.id,
+      seq: auditEventRow.seq,
+      entityType: auditEventRow.entityType,
+      entityId: auditEventRow.entityId,
+      eventType: auditEventRow.eventType,
+      actor: auditEventRow.actor,
+      payload: auditEventRow.payload,
+      prevEventHash: auditEventRow.prevEventHash,
+      eventHash: auditEventRow.eventHash,
+      createdAt: auditEventRow.createdAt.toISOString(),
+    }));
 
     return {
       signingRequestId,
       chainIntegrity,
       chainValid: chainIntegrity.valid,
-      total: matchingRequestEvents.length,
+      total,
       limit: resolvedLimit,
       offset: resolvedOffset,
       events: paginatedEvents,
@@ -2392,16 +2404,20 @@ export class CoSigningService {
       actor?: string;
       limit?: number;
       offset?: number;
+      fullVerify?: boolean;
     } = {},
   ) {
     const resolvedLimit = queryOptions.limit ?? 50;
     const resolvedOffset = queryOptions.offset ?? 0;
 
-    const orderedAuditEvents = await this.db
-      .select()
-      .from(auditEvents)
-      .orderBy(asc(auditEvents.seq));
-    const chainIntegrity = verifyAuditChain(orderedAuditEvents);
+    const verification = await verifyAuditChainFromLatestCheckpoint(this.db, {
+      fullVerify: queryOptions.fullVerify,
+    });
+    const chainIntegrity = {
+      valid: verification.valid,
+      ...(verification.brokenAtSeq !== undefined ? { brokenAtSeq: verification.brokenAtSeq } : {}),
+      ...(verification.reason !== undefined ? { reason: verification.reason } : {}),
+    };
 
     const filterConditions: SQL[] = [];
     if (queryOptions.entityType) {
