@@ -1,0 +1,26 @@
+{
+	admin off
+}
+
+{$QUORUM_DOMAIN:localhost} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	@api path /v1/* /health /ready
+	handle @api {
+		reverse_proxy api:3001 {
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+
+	handle {
+		reverse_proxy client:8080
+	}
+}
