@@ -228,6 +228,13 @@ export const listSmartAccountsQuerySchema = z.object({
   search: optionalSearchQuerySchema,
 });
 
+export const getSmartAccountQuerySchema = z.object({
+  inspectWasm: z
+    .union([z.boolean(), z.enum(["true", "false"])])
+    .optional()
+    .transform((rawFlag) => rawFlag === true || rawFlag === "true"),
+});
+
 export const listSigningRequestsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(50),
   offset: z.coerce.number().int().min(0).default(0),

@@ -32,7 +32,10 @@ import type {
   SigningRequestDetailDto,
   SigningRequestStatus,
   SigningRequestSummaryDto,
+  SmartAccountDetailDto,
   SmartAccountDto,
+  SmartAccountRequestCountsDto,
+  SmartAccountWasmInspectionDto,
 } from "../shared/types.js";
 import {
   assertFrozenContextIntegrity,
@@ -60,6 +63,7 @@ import {
   type ContractSigner,
 } from "../integrations/stellar/index.js";
 import type { OpenZeppelinRelayerClient } from "../integrations/openzeppelin/index.js";
+import { evaluateAccountWasmDrift } from "../workers/expiration-worker.js";
 
 export interface CoSigningServiceDeps {
   config: QuorumConfig;
@@ -233,12 +237,71 @@ export class CoSigningService {
     };
   }
 
-  async getSmartAccount(id: string): Promise<SmartAccountDto> {
-    const [row] = await this.db.select().from(smartAccounts).where(eq(smartAccounts.id, id));
-    if (!row) {
-      throw new NotFoundError(`SmartAccount ${id} not found`);
+  async getSmartAccount(
+    smartAccountId: string,
+    options?: { inspectWasm?: boolean },
+  ): Promise<SmartAccountDetailDto> {
+    const [accountRow] = await this.db
+      .select()
+      .from(smartAccounts)
+      .where(eq(smartAccounts.id, smartAccountId));
+    if (!accountRow) {
+      throw new NotFoundError(`SmartAccount ${smartAccountId} not found`);
     }
-    return mapSmartAccount(row);
+
+    const groupedStatusCounts = await this.db
+      .select({
+        status: signingRequests.status,
+        requestCount: count(),
+      })
+      .from(signingRequests)
+      .where(
+        and(
+          eq(signingRequests.smartAccountId, smartAccountId),
+          inArray(signingRequests.status, ["OPEN", "READY", "SUBMITTED"]),
+        ),
+      )
+      .groupBy(signingRequests.status);
+
+    const requestCounts: SmartAccountRequestCountsDto = {
+      open: 0,
+      ready: 0,
+      submitted: 0,
+    };
+    for (const statusRow of groupedStatusCounts) {
+      const numericCount = Number(statusRow.requestCount);
+      if (statusRow.status === "OPEN") {
+        requestCounts.open = numericCount;
+      } else if (statusRow.status === "READY") {
+        requestCounts.ready = numericCount;
+      } else if (statusRow.status === "SUBMITTED") {
+        requestCounts.submitted = numericCount;
+      }
+    }
+
+    let wasmInspection: SmartAccountWasmInspectionDto | undefined;
+    if (options?.inspectWasm) {
+      const liveInspection = await this.rpcClient.getContractWasmHash(accountRow.contractId);
+      const driftEvaluation = evaluateAccountWasmDrift(accountRow, liveInspection);
+      const driftDetected =
+        driftEvaluation.wasmHashChanged ||
+        driftEvaluation.knownSchemeChanged ||
+        driftEvaluation.upgradedToUnknownWasm ||
+        driftEvaluation.overrideRequiresReconfirmation;
+
+      wasmInspection = {
+        liveWasmHash: liveInspection.wasmHashHex,
+        inferredScheme: liveInspection.inferredScheme,
+        driftDetected,
+        evaluation: driftEvaluation,
+      };
+    }
+
+    return {
+      ...mapSmartAccount(accountRow),
+      requestCounts,
+      ...(wasmInspection ? { wasmInspection } : {}),
+    };
   }
 
   async updateSmartAccount(
