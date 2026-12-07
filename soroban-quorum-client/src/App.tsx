@@ -9,6 +9,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
+import { SigningSessionPage } from "./pages/SigningSessionPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -22,16 +23,7 @@ export function AppRoutes() {
         <Route path="/requests" element={<SigningRequestsPage />} />
         <Route path="/requests/new" element={<CreateSigningRequestPage />} />
         <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
-        <Route
-          path="/requests/:requestId/sessions/:sessionId"
-          element={
-            <RoutePlaceholder
-              routeId="signing-session"
-              title="Signing Session"
-              description="Co-signer verification workspace for Ed25519, WebAuthn passkey, and delegated wallet signing."
-            />
-          }
-        />
+        <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route
           path="/requests/:requestId/execute"
           element={
