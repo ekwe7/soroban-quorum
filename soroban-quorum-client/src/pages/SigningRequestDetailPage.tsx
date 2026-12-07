@@ -7,8 +7,6 @@ import { FrozenContextCard } from "../components/domain/FrozenContextCard";
 import { MutationWarningBanner } from "../components/domain/MutationWarningBanner";
 import { SignerProgressList } from "../components/domain/SignerProgressList";
 import { StatusBadge } from "../components/domain/StatusBadge";
-import { XdrViewer } from "../components/domain/XdrViewer";
-import { ConfirmModal } from "../components/modals/ConfirmModal";
 import { ConfirmModal } from "../components/modals/ConfirmModal";
 import { SlideOverDrawer } from "../components/modals/SlideOverDrawer";
 import { useNodeStatus } from "../context/NodeStatusContext";
@@ -152,7 +150,6 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
   }, []);
 
   const isAnyModalOpen =
-    isCancelModalOpen || sessionIdToClose !== null || isRetryModalOpen;
     isCancelModalOpen ||
     sessionIdToClose !== null ||
     isRetryModalOpen ||
@@ -722,34 +719,6 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
               />
             </>
           ) : (
-            <section className="card detail-auth-entries-section" aria-label="Authorization entries">
-              <h2 className="text-section-title">Frozen Authorization Entries</h2>
-              <XdrViewer
-                label="Host Function XDR"
-                xdr={signingRequest.hostFunctionXdr}
-                collapsible
-                defaultOpen={false}
-              />
-              {signingRequest.entries.map((entryItem) => (
-                <div key={entryItem.id} className="detail-entry-xdr-card">
-                  <h3 className="text-meta">
-                    Entry #{entryItem.entryIndex} ({entryItem.entryRole}) • Nonce {entryItem.nonce}
-                  </h3>
-                  <XdrViewer
-                    label={`Entry #${entryItem.entryIndex} Unsigned XDR`}
-                    xdr={entryItem.unsignedEntryXdr}
-                    collapsible
-                    defaultOpen={false}
-                  />
-                  <XdrViewer
-                    label={`Entry #${entryItem.entryIndex} Root Invocation XDR`}
-                    xdr={entryItem.rootInvocationXdr}
-                    collapsible
-                    defaultOpen={false}
-                  />
-                </div>
-              ))}
-            </section>
             <AuthEntryInspector
               signingRequestId={signingRequest.id}
               status={signingRequest.status}
