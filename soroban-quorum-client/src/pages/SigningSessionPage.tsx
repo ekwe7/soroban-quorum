@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
 import { Ed25519SigningPanel } from "../components/domain/Ed25519SigningPanel";
@@ -6,11 +6,13 @@ import { FrozenContextCard } from "../components/domain/FrozenContextCard";
 import { MutationWarningBanner } from "../components/domain/MutationWarningBanner";
 import { SignerProgressList } from "../components/domain/SignerProgressList";
 import { StatusBadge } from "../components/domain/StatusBadge";
+import { WebAuthnSigningPanel } from "../components/domain/WebAuthnSigningPanel";
 import { useNodeStatus } from "../context/NodeStatusContext";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
 import { useSigningRequest } from "../hooks/useSigningRequest";
 import { createApiClient } from "../services/api";
 import type {
+  PublicRuntimeConfigDto,
   SigningRequestDetailDto,
   SigningRequestStatus,
   SigningSessionStatus,
@@ -25,6 +27,7 @@ export interface SigningSessionClient {
     signingRequestId: string,
     payload: SubmitSignaturePayload,
   ) => Promise<SigningRequestDetailDto>;
+  getPublicConfig?: () => Promise<PublicRuntimeConfigDto>;
 }
 
 export interface SigningSessionPageProps {
@@ -66,6 +69,28 @@ export function SigningSessionPage({ client }: SigningSessionPageProps) {
   }, [client, onUnauthorized]);
 
   const [selectedAdapterTab, setSelectedAdapterTab] = useState<SignerAdapterTab>("ed25519");
+  const [webauthnRpId, setWebauthnRpId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    let isCancelled = false;
+    async function loadWebAuthnConfig() {
+      if (!resolvedClient.getPublicConfig) {
+        return;
+      }
+      try {
+        const publicConfig = await resolvedClient.getPublicConfig();
+        if (!isCancelled && publicConfig?.webauthnRpId) {
+          setWebauthnRpId(publicConfig.webauthnRpId);
+        }
+      } catch {
+        // Optional config hint; browser defaults rpId to current origin hostname
+      }
+    }
+    void loadWebAuthnConfig();
+    return () => {
+      isCancelled = true;
+    };
+  }, [resolvedClient]);
 
   const isRequestIdValidUuid = isValidUuid(requestId);
   const isSessionIdValidUuid = isValidUuid(sessionId);
@@ -331,12 +356,20 @@ export function SigningSessionPage({ client }: SigningSessionPageProps) {
             )}
 
             {selectedAdapterTab === "webauthn" && (
-              <div className="session-placeholder-panel" role="tabpanel">
-                <p className="text-body">
-                  WebAuthn Passkey signing (<code className="text-mono-code">WEBAUTHN_EXTERNAL</code>)
-                  is scheduled for Day 5.
-                </p>
-              </div>
+              <WebAuthnSigningPanel
+                signingRequestId={signingRequest.id}
+                sessionId={activeSession.id}
+                frozenContextHash={signingRequest.frozenContextHash}
+                authDigestScheme={signingRequest.frozenContextJson.authDigestScheme}
+                webauthnRpId={webauthnRpId}
+                participants={signingRequest.participants}
+                entries={signingRequest.entries}
+                isSigningDisabled={isSigningDisabled}
+                submitSignature={resolvedClient.submitSignature}
+                onSignatureSubmitted={setSigningRequest}
+                onRefreshRequest={refresh}
+                onUnauthorized={onUnauthorized}
+              />
             )}
 
             {selectedAdapterTab === "delegated" && (
