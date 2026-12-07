@@ -33,6 +33,7 @@ import {
   toBase64Url,
 } from "../../src/integrations/stellar/index.js";
 import { buildApp } from "../../src/app.js";
+import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
 import { runWorkerTick } from "../../src/workers/expiration-worker.js";
 
 const SAMPLE_ACCOUNT_C = StrKey.encodeContract(Buffer.alloc(32, 0x33));
@@ -3826,6 +3827,182 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
       entryCount: 1,
     });
     expect(verifyAuditChain(orderedAuditEvents)).toEqual({ valid: true });
+
+    await application.close();
+  });
+
+  it("reconciles SUBMITTED RELAYER attempts via OpenZeppelin Relayer status polling to EXECUTED and FAILED", async () => {
+    const rpcClient = createRpcHarness();
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const confirmedRelayerJobId = "oz-relayer-job-confirmed-001";
+    const failedRelayerJobId = "oz-relayer-job-failed-002";
+    const revealedChainTxHash = "9".repeat(64);
+
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    let nextSubmitJobId = confirmedRelayerJobId;
+    relayerClient.submitSponsored = async () => ({
+      txHash: nextSubmitJobId,
+      transactionId: nextSubmitJobId,
+    });
+    relayerClient.getTransactionStatus = async (transactionId) => {
+      if (transactionId === confirmedRelayerJobId) {
+        return {
+          status: "CONFIRMED",
+          txHash: revealedChainTxHash,
+          ledgerNumber: 100_250,
+        };
+      }
+      if (transactionId === failedRelayerJobId) {
+        return {
+          status: "FAILED",
+          ledgerNumber: 100_251,
+          errorMessage: "Relayer simulation reverted",
+        };
+      }
+      return { status: "PENDING" };
+    };
+
+    const application = await buildApp({
+      config: { ...cfg, relayerUrl: "https://relayer.example.test/v1/transactions" },
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    const accountRes = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Relayer Reconciliation Vault" },
+    });
+    expect(accountRes.statusCode).toBe(201);
+    const smartAccount = accountRes.json();
+
+    const submitViaRelayer = async (
+      title: string,
+      jobId: string,
+      expirationLedger: number,
+      openSiblingSession = false,
+    ) => {
+      nextSubmitJobId = jobId;
+      const createRes = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        payload: {
+          smartAccountId: smartAccount.id,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger, "transfer"),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: ed25519PublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(createRes.statusCode).toBe(201);
+      const created = createRes.json();
+
+      if (openSiblingSession) {
+        const siblingSessionRes = await application.inject({
+          method: "POST",
+          url: `/v1/signing-requests/${created.id}/sessions`,
+          payload: {},
+        });
+        expect(siblingSessionRes.statusCode).toBe(201);
+      }
+
+      const authDigest = Buffer.from(created.entries[0].authDigestHex, "hex");
+      const signatureHex = Buffer.from(ed25519Keypair.sign(authDigest)).toString("hex");
+      const signRes = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/signatures`,
+        payload: {
+          signerType: "ED25519_EXTERNAL",
+          sessionId: created.sessions[0].id,
+          expectedFrozenContextHash: created.frozenContextHash,
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: ed25519PublicKeyHex,
+          signatureHex,
+        },
+      });
+      expect(signRes.statusCode).toBe(200);
+
+      const assembleRes = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/assemble`,
+        payload: { sessionId: created.sessions[0].id },
+      });
+      expect(assembleRes.statusCode).toBe(200);
+
+      const submitRes = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/submit`,
+        payload: {
+          channel: "RELAYER",
+          sessionId: created.sessions[0].id,
+        },
+      });
+      expect(submitRes.statusCode).toBe(200);
+      expect(submitRes.json().status).toBe("SUBMITTED");
+      return created;
+    };
+
+    const confirmedRequest = await submitViaRelayer(
+      "Relayer Confirmed Tx",
+      confirmedRelayerJobId,
+      101_000,
+      true,
+    );
+    const failedRequest = await submitViaRelayer(
+      "Relayer Failed Tx",
+      failedRelayerJobId,
+      101_001,
+    );
+
+    const tickResult = await runWorkerTick({
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    expect(tickResult.reconciledExecutedRequestIds).toEqual([confirmedRequest.id]);
+    expect(tickResult.reconciledFailedRequestIds).toEqual([failedRequest.id]);
+
+    const confirmedDetail = (
+      await application.inject({
+        method: "GET",
+        url: `/v1/signing-requests/${confirmedRequest.id}`,
+      })
+    ).json();
+    expect(confirmedDetail.status).toBe("EXECUTED");
+    expect(confirmedDetail.sessions.every((s: { status: string }) => s.status !== "ACTIVE")).toBe(
+      true,
+    );
+
+    const [confirmedAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, confirmedRequest.id));
+    expect(confirmedAttempt?.status).toBe("SUCCESS");
+    expect(confirmedAttempt?.txHash).toBe(revealedChainTxHash);
+    expect(confirmedAttempt?.ledgerNumber).toBe(100_250);
+
+    // Failed Relayer request should now be eligible for POST /retry -> READY
+    const retryRes = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${failedRequest.id}/retry`,
+      payload: { reason: "Retry after relayer failure" },
+    });
+    expect(retryRes.statusCode).toBe(200);
+    expect(retryRes.json().status).toBe("READY");
+
+    const allAuditEvents = await conn.db.select().from(auditEvents).orderBy(asc(auditEvents.seq));
+    expect(verifyAuditChain(allAuditEvents)).toEqual({ valid: true });
 
     await application.close();
   });

@@ -8,6 +8,7 @@ import {
 } from "../../src/config/index.js";
 import type { QuorumDb } from "../../src/database/index.js";
 import type { StellarRpcClient } from "../../src/integrations/stellar/index.js";
+import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
 import {
   extractBearerToken,
   resolveAuthenticatedActorHeader,
@@ -352,5 +353,77 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       externalAccountAddress,
       "SOURCE_ACCOUNT",
     ]);
+  });
+
+  it("maps OpenZeppelin Relayer getTransactionStatus responses across confirmed, failed, pending, 404, 500, and 401", async () => {
+    const originalFetch = globalThis.fetch;
+    const secretRelayerKey = "relayer-secret-token-should-never-leak";
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.com/v1/transactions/",
+      apiKey: secretRelayerKey,
+    });
+
+    try {
+      const requestedUrls: string[] = [];
+      let mockStatus = 200;
+      let mockBody: unknown = {
+        data: { status: "confirmed", hash: "a".repeat(64), ledger: 102_500 },
+      };
+
+      globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        requestedUrls.push(String(input));
+        const headers = init?.headers as Record<string, string> | undefined;
+        expect(headers?.Authorization).toBe(`Bearer ${secretRelayerKey}`);
+        return new Response(JSON.stringify(mockBody), {
+          status: mockStatus,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      await expect(relayerClient.getTransactionStatus("relayer-tx-1")).resolves.toEqual({
+        status: "CONFIRMED",
+        txHash: "a".repeat(64),
+        ledgerNumber: 102_500,
+      });
+      expect(requestedUrls[0]).toBe("https://relayer.example.com/v1/transactions/relayer-tx-1");
+
+      mockBody = {
+        status: "failed",
+        statusReason: "Insufficient fee sponsorship balance",
+        ledgerNumber: 102_501,
+      };
+      await expect(relayerClient.getTransactionStatus("relayer-tx-2")).resolves.toEqual({
+        status: "FAILED",
+        txHash: undefined,
+        ledgerNumber: 102_501,
+        errorMessage: "Insufficient fee sponsorship balance",
+      });
+
+      mockBody = { data: { status: "pending" } };
+      await expect(relayerClient.getTransactionStatus("relayer-tx-3")).resolves.toEqual({
+        status: "PENDING",
+        txHash: undefined,
+        ledgerNumber: null,
+      });
+
+      mockStatus = 404;
+      await expect(relayerClient.getTransactionStatus("relayer-tx-404")).resolves.toEqual({
+        status: "PENDING",
+      });
+
+      mockStatus = 503;
+      await expect(relayerClient.getTransactionStatus("relayer-tx-503")).resolves.toEqual({
+        status: "PENDING",
+      });
+
+      mockStatus = 401;
+      globalThis.fetch = (async () =>
+        new Response("Unauthorized", { status: 401 })) as typeof fetch;
+      await expect(relayerClient.getTransactionStatus("relayer-tx-401")).rejects.toThrow(
+        "OpenZeppelin Relayer status check returned HTTP 401",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });
