@@ -3,6 +3,7 @@ import { BlockchainSubmissionError } from "../../shared/errors.js";
 export interface RelayerSubmissionConfig {
   url: string;
   apiKey?: string;
+  timeoutMs?: number;
 }
 
 export type RelayerTransactionStatus = "PENDING" | "CONFIRMED" | "FAILED";
@@ -28,11 +29,13 @@ interface RelayerStatusPayload {
 
 export class OpenZeppelinRelayerClient {
   readonly url: string;
+  readonly timeoutMs: number;
   private readonly apiKey?: string;
 
   constructor(cfg: RelayerSubmissionConfig) {
     this.url = cfg.url.replace(/\/+$/, "");
     this.apiKey = cfg.apiKey;
+    this.timeoutMs = cfg.timeoutMs ?? 15_000;
   }
 
   async submitSponsored(params: {
@@ -46,14 +49,24 @@ export class OpenZeppelinRelayerClient {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
 
-    const res = await fetch(this.url, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        func: params.func,
-        auth: params.auth,
-      }),
-    });
+    let res: Response;
+    try {
+      res = await fetch(this.url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          func: params.func,
+          auth: params.auth,
+        }),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+    } catch (networkError) {
+      const errorMessage =
+        networkError instanceof Error ? networkError.message : String(networkError);
+      throw new BlockchainSubmissionError(
+        `OpenZeppelin Relayer submission failed: ${errorMessage.slice(0, 300)}`,
+      );
+    }
 
     if (!res.ok) {
       const text = await res.text().catch(() => "");
@@ -97,7 +110,7 @@ export class OpenZeppelinRelayerClient {
       response = await fetch(statusUrl, {
         method: "GET",
         headers,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (networkError) {
       const errorMessage =

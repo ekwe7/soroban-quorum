@@ -7,9 +7,17 @@ import { buildApp } from "./app.js";
 async function main() {
   const config = loadConfig();
   const { pool, db } = createDatabase(config.databaseUrl);
-  const rpcClient = new StellarRpcClient(config.sorobanRpcUrl, config.stellarNetworkPassphrase);
+  const rpcClient = new StellarRpcClient(
+    config.sorobanRpcUrl,
+    config.stellarNetworkPassphrase,
+    config.outboundHttpTimeoutMs,
+  );
   const relayerClient = config.relayerUrl
-    ? new OpenZeppelinRelayerClient({ url: config.relayerUrl, apiKey: config.relayerApiKey })
+    ? new OpenZeppelinRelayerClient({
+        url: config.relayerUrl,
+        apiKey: config.relayerApiKey,
+        timeoutMs: config.outboundHttpTimeoutMs,
+      })
     : undefined;
 
   const app = await buildApp({ config, db, rpcClient, relayerClient });

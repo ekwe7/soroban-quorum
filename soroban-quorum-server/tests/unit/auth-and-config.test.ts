@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import { buildApp } from "../../src/app.js";
 import {
@@ -7,8 +7,9 @@ import {
   redactConfigForLogs,
 } from "../../src/config/index.js";
 import type { QuorumDb } from "../../src/database/index.js";
-import type { StellarRpcClient } from "../../src/integrations/stellar/index.js";
+import { StellarRpcClient } from "../../src/integrations/stellar/index.js";
 import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
+import { BlockchainSubmissionError } from "../../src/shared/errors.js";
 import {
   extractBearerToken,
   resolveAuthenticatedActorHeader,
@@ -424,6 +425,88 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       );
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("validates OUTBOUND_HTTP_TIMEOUT_MS bounds and enforces bounded timeouts on Relayer and RPC clients", async () => {
+    const defaultCfg = loadConfig({
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://quorum:secret@localhost:5437/soroban_quorum",
+    });
+    expect(defaultCfg.outboundHttpTimeoutMs).toBe(15_000);
+
+    const customCfg = loadConfig({
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://quorum:secret@localhost:5437/soroban_quorum",
+      OUTBOUND_HTTP_TIMEOUT_MS: "5000",
+    });
+    expect(customCfg.outboundHttpTimeoutMs).toBe(5_000);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "test",
+        DATABASE_URL: "postgresql://quorum:secret@localhost:5437/soroban_quorum",
+        OUTBOUND_HTTP_TIMEOUT_MS: "999",
+      }),
+    ).toThrow("Invalid environment configuration");
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "test",
+        DATABASE_URL: "postgresql://quorum:secret@localhost:5437/soroban_quorum",
+        OUTBOUND_HTTP_TIMEOUT_MS: "60001",
+      }),
+    ).toThrow("Invalid environment configuration");
+
+    // Relayer client aborts stalled fetch and throws BlockchainSubmissionError
+    const originalFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = ((_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            reject(init.signal?.reason ?? new DOMException("Aborted", "TimeoutError"));
+          });
+        })) as typeof fetch;
+
+      const relayerClient = new OpenZeppelinRelayerClient({
+        url: "https://relayer.example.test/v1/transactions",
+        timeoutMs: 25,
+      });
+
+      await expect(
+        relayerClient.submitSponsored({ func: "AAAA", auth: [] }),
+      ).rejects.toBeInstanceOf(BlockchainSubmissionError);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // StellarRpcClient times out stalled RPC calls with BlockchainSubmissionError
+    const slowRpcClient = new StellarRpcClient(
+      "https://soroban-testnet.stellar.org",
+      "Test SDF Network ; September 2015",
+      25,
+    );
+    slowRpcClient.server.getLatestLedger = () => new Promise(() => {});
+
+    await expect(slowRpcClient.getLatestLedgerSequence()).rejects.toThrow(
+      "Soroban RPC getLatestLedger timed out after 25ms",
+    );
+
+    // Fast RPC calls clear their timeout handle cleanly in finally
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout");
+    try {
+      const fastRpcClient = new StellarRpcClient(
+        "https://soroban-testnet.stellar.org",
+        "Test SDF Network ; September 2015",
+        60_000,
+      );
+      fastRpcClient.server.getLatestLedger = async () =>
+        ({ sequence: 555_000 }) as Awaited<ReturnType<typeof fastRpcClient.server.getLatestLedger>>;
+
+      await expect(fastRpcClient.getLatestLedgerSequence()).resolves.toBe(555_000);
+      expect(clearTimeoutSpy).toHaveBeenCalled();
+    } finally {
+      clearTimeoutSpy.mockRestore();
     }
   });
 });
