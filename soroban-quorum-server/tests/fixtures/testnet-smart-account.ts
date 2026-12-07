@@ -70,7 +70,9 @@ export async function submitAndWait(
       return {
         hash: sendRes.hash,
         ledger: res.ledger,
-        resultMetaXdr: res.resultMetaXdr ? Buffer.from(res.resultMetaXdr.toXDR()).toString("base64") : undefined,
+        resultMetaXdr: res.resultMetaXdr
+          ? Buffer.from(res.resultMetaXdr.toXDR()).toString("base64")
+          : undefined,
         returnValue: res.returnValue,
       };
     }
@@ -118,10 +120,7 @@ export async function deployTestnetSmartAccount(params: {
         address: Address.fromString(params.deployer.publicKey()),
         wasmHash: Buffer.from(params.wasmHashHex, "hex"),
         salt,
-        constructorArgs: [
-          xdr.ScVal.scvVec(signerScVals),
-          xdr.ScVal.scvMap(policyEntries),
-        ],
+        constructorArgs: [xdr.ScVal.scvVec(signerScVals), xdr.ScVal.scvMap(policyEntries)],
       }),
     )
     .setTimeout(120)
@@ -156,7 +155,9 @@ export async function fundContractWithXlm(params: {
         args: [
           nativeToScVal(params.funder.publicKey(), { type: "address" }),
           nativeToScVal(params.contractId, { type: "address" }),
-          nativeToScVal(BigInt(Math.floor(Number(params.amountXlm) * 10_000_000)), { type: "i128" }),
+          nativeToScVal(BigInt(Math.floor(Number(params.amountXlm) * 10_000_000)), {
+            type: "i128",
+          }),
         ],
       }),
     )
@@ -175,7 +176,12 @@ export async function simulateXlmTransferFromSmartAccount(params: {
   fromContractId: string;
   toAddress: string;
   amountStroops: bigint;
-}): Promise<{ simulatedTxXdr: string; hostFunctionXdr: string; authEntryXdrs: string[]; latestLedger: number }> {
+}): Promise<{
+  simulatedTxXdr: string;
+  hostFunctionXdr: string;
+  authEntryXdrs: string[];
+  latestLedger: number;
+}> {
   const account = await params.server.getAccount(params.sourceFeePayer);
   const op = Operation.invokeContractFunction({
     contract: TESTNET_CONTRACTS.XLM_SAC,
@@ -216,7 +222,11 @@ export async function simulateXlmTransferFromSmartAccount(params: {
  */
 export function createEphemeralSoftwareWebAuthnKey(): {
   publicKey65Hex: string;
-  signAuthDigest: (authDigest: Buffer, origin: string, rpId: string) => {
+  signAuthDigest: (
+    authDigest: Buffer,
+    origin: string,
+    rpId: string,
+  ) => {
     authenticatorDataBase64Url: string;
     clientDataJsonBase64Url: string;
     signatureBase64Url: string;

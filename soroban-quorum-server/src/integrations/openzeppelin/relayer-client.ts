@@ -135,7 +135,9 @@ export class OpenZeppelinRelayerClient {
       data?: RelayerStatusPayload;
     } & RelayerStatusPayload;
     const payload: RelayerStatusPayload = responseBody.data ?? responseBody;
-    const normalizedStatus = String(payload.status ?? "").trim().toLowerCase();
+    const normalizedStatus = String(payload.status ?? "")
+      .trim()
+      .toLowerCase();
     const resolvedTxHash = payload.hash ?? payload.txHash ?? undefined;
     const resolvedLedger =
       typeof payload.ledger === "number"

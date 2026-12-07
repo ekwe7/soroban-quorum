@@ -77,8 +77,9 @@ export function AuthEntryInspector({
   onUnauthorized,
 }: AuthEntryInspectorProps) {
   const [selectedEntryIndex, setSelectedEntryIndex] = useState<number>(0);
-  const [assembledResponse, setAssembledResponse] =
-    useState<AssembleAuthorizationResponse | null>(null);
+  const [assembledResponse, setAssembledResponse] = useState<AssembleAuthorizationResponse | null>(
+    null,
+  );
   const [assembleErrorMessage, setAssembleErrorMessage] = useState<string | null>(null);
   const [integrityAlertMessage, setIntegrityAlertMessage] = useState<string | null>(null);
 
@@ -93,8 +94,7 @@ export function AuthEntryInspector({
 
   const activeEntry = entries[selectedEntryIndex] ?? entries[0] ?? null;
 
-  const isLedgerExpired =
-    rpcLatestLedger !== null && rpcLatestLedger >= minExpirationLedger;
+  const isLedgerExpired = rpcLatestLedger !== null && rpcLatestLedger >= minExpirationLedger;
   const isThresholdMet = verifiedSignatureCount >= requiredThreshold;
   const isStatusAssemblable = ASSEMBLABLE_STATUSES.has(status);
   const canAssemblePayload = isThresholdMet && isStatusAssemblable && !isLedgerExpired;
@@ -154,13 +154,7 @@ export function AuthEntryInspector({
         const normalizedError = normalizeApiError(caughtError);
         setAssembleErrorMessage(normalizedError.userMessage);
       }
-    }, [
-      assembleAuthorization,
-      onRefreshRequest,
-      onUnauthorized,
-      sessions,
-      signingRequestId,
-    ]),
+    }, [assembleAuthorization, onRefreshRequest, onUnauthorized, sessions, signingRequestId]),
   );
 
   const summaryType = readSummaryString(invocationSummary, "type");

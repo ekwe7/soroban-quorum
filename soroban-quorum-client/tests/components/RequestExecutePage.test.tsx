@@ -5,10 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
 import { OperatorAuthProvider } from "../../src/context/OperatorAuthContext";
-import {
-  RequestExecutePage,
-  type RequestExecuteClient,
-} from "../../src/pages/RequestExecutePage";
+import { RequestExecutePage, type RequestExecuteClient } from "../../src/pages/RequestExecutePage";
 import { ApiClientError } from "../../src/services/apiErrors";
 import type { PublicRuntimeConfigDto, SigningRequestDetailDto } from "../../src/types/api";
 
@@ -98,9 +95,7 @@ function buildPublicConfig(
   };
 }
 
-function buildDefaultClient(
-  overrides: Partial<RequestExecuteClient> = {},
-): RequestExecuteClient {
+function buildDefaultClient(overrides: Partial<RequestExecuteClient> = {}): RequestExecuteClient {
   return {
     getSigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail()),
     assembleAuthorization: vi.fn().mockResolvedValue({
@@ -366,9 +361,7 @@ describe("RequestExecutePage", () => {
     // 401 opens auth modal
     await user.click(assembleButton);
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Operator Authentication" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Operator Authentication" })).toBeInTheDocument();
     });
   });
 
@@ -380,9 +373,7 @@ describe("RequestExecutePage", () => {
     await screen.findByRole("heading", { name: /Assemble, Re-Simulate & Execute/i });
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /Re-Simulate Outer Transaction/i }),
-      ).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Re-Simulate Outer Transaction/i })).toBeDisabled();
       expect(screen.getByRole("button", { name: /Submit Transaction/i })).toBeDisabled();
     });
   });

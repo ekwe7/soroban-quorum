@@ -13,11 +13,7 @@ const POLLABLE_STATUSES: ReadonlySet<SigningRequestStatus> = new Set([
   "SUBMITTED",
 ]);
 
-const INTERACTIVE_INPUT_TAGS: ReadonlySet<string> = new Set([
-  "INPUT",
-  "TEXTAREA",
-  "SELECT",
-]);
+const INTERACTIVE_INPUT_TAGS: ReadonlySet<string> = new Set(["INPUT", "TEXTAREA", "SELECT"]);
 
 export interface SigningRequestQueryClient {
   getSigningRequest: (signingRequestId: string) => Promise<SigningRequestDetailDto>;

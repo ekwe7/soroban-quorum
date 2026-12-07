@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-} from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ParticipantRowBuilder } from "../components/domain/ParticipantRowBuilder";
 import { validateParticipantRows } from "../components/domain/ParticipantRowBuilder";
@@ -41,9 +33,7 @@ export interface CreateSigningRequestClient {
   listSmartAccounts: (query?: {
     limit?: number;
   }) => Promise<{ accounts: SmartAccountDto[]; total: number }>;
-  createSigningRequest: (
-    payload: CreateSigningRequestPayload,
-  ) => Promise<SigningRequestDetailDto>;
+  createSigningRequest: (payload: CreateSigningRequestPayload) => Promise<SigningRequestDetailDto>;
   getPublicConfig?: () => Promise<PublicRuntimeConfigDto>;
 }
 
@@ -197,8 +187,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   // ── State: form fields ──────────────────────────────────────────────────
 
   const querySmartAccountId = searchParams.get("smartAccountId") ?? "";
-  const preselectedAccountId =
-    isValidUuid(querySmartAccountId) ? querySmartAccountId : "";
+  const preselectedAccountId = isValidUuid(querySmartAccountId) ? querySmartAccountId : "";
 
   const [selectedSmartAccountId, setSelectedSmartAccountId] = useState<string>(() => {
     if (draft?.smartAccountId) {
@@ -208,13 +197,10 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   });
 
   const [titleValue, setTitleValue] = useState<string>(draft?.title ?? "");
-  const [descriptionValue, setDescriptionValue] = useState<string>(
-    draft?.description ?? "",
+  const [descriptionValue, setDescriptionValue] = useState<string>(draft?.description ?? "");
+  const [authorizationSourceMode, setAuthorizationSourceMode] = useState<AuthorizationSourceMode>(
+    () => (draft?.hostFunctionXdr ? "manualSplit" : "simulatedTransaction"),
   );
-  const [authorizationSourceMode, setAuthorizationSourceMode] =
-    useState<AuthorizationSourceMode>(() =>
-      draft?.hostFunctionXdr ? "manualSplit" : "simulatedTransaction",
-    );
   const [simulatedTransactionXdrValue, setSimulatedTransactionXdrValue] = useState<string>("");
   const [hostFunctionXdrValue, setHostFunctionXdrValue] = useState<string>(
     draft?.hostFunctionXdr ?? "",
@@ -225,10 +211,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   const [contextRuleIdsInputValue, setContextRuleIdsInputValue] = useState<string>(
     draft ? draft.contextRuleIds.join(", ") : "",
   );
-  const [signatureExpirationLedgerValue, setSignatureExpirationLedgerValue] =
-    useState<string>("");
-  const [allowShortExpirationForTest, setAllowShortExpirationForTest] =
-    useState<boolean>(false);
+  const [signatureExpirationLedgerValue, setSignatureExpirationLedgerValue] = useState<string>("");
+  const [allowShortExpirationForTest, setAllowShortExpirationForTest] = useState<boolean>(false);
   const [requiredThresholdValue, setRequiredThresholdValue] = useState<string>(
     draft ? String(draft.requiredThreshold) : "1",
   );
@@ -328,7 +312,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   // ── Validation checks ───────────────────────────────────────────────────
 
   const isAccountSelected = selectedSmartAccountId.length > 0;
-  const isTitleValid = titleValue.trim().length >= 1 && titleValue.trim().length <= MAX_TITLE_LENGTH;
+  const isTitleValid =
+    titleValue.trim().length >= 1 && titleValue.trim().length <= MAX_TITLE_LENGTH;
   const isDescriptionValid = descriptionValue.length <= MAX_DESCRIPTION_LENGTH;
   const isContextRuleIdsValid = parsedContextRuleIds !== null;
 
@@ -368,10 +353,12 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   // ── Build payload ───────────────────────────────────────────────────────
 
   const buildCreateSigningRequestPayload = useCallback(
-    (overrides: {
-      allowWalletMutation?: boolean;
-      allowExternalAuthEntries?: boolean;
-    } = {}): CreateSigningRequestPayload => {
+    (
+      overrides: {
+        allowWalletMutation?: boolean;
+        allowExternalAuthEntries?: boolean;
+      } = {},
+    ): CreateSigningRequestPayload => {
       const basePayload: CreateSigningRequestPayload = {
         smartAccountId: selectedSmartAccountId,
         title: titleValue.trim(),
@@ -507,13 +494,19 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
 
   // ── Guard modal handlers ─────────────────────────────────────────────────
 
-  const { execute: submitWithMutationAllowed, isPending: isMutationResubmitting } =
-    useAsyncAction(
-      useCallback(
-        () => executeCreateRequest(buildCreateSigningRequestPayload({ allowWalletMutation: true })),
-        [buildCreateSigningRequestPayload, resolvedClient, navigate, clearDraft, onUnauthorized, selectedSmartAccountId],
-      ),
-    );
+  const { execute: submitWithMutationAllowed, isPending: isMutationResubmitting } = useAsyncAction(
+    useCallback(
+      () => executeCreateRequest(buildCreateSigningRequestPayload({ allowWalletMutation: true })),
+      [
+        buildCreateSigningRequestPayload,
+        resolvedClient,
+        navigate,
+        clearDraft,
+        onUnauthorized,
+        selectedSmartAccountId,
+      ],
+    ),
+  );
 
   const { execute: submitWithExternalAuthAllowed, isPending: isExternalAuthResubmitting } =
     useAsyncAction(
@@ -522,7 +515,14 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
           executeCreateRequest(
             buildCreateSigningRequestPayload({ allowExternalAuthEntries: true }),
           ),
-        [buildCreateSigningRequestPayload, resolvedClient, navigate, clearDraft, onUnauthorized, selectedSmartAccountId],
+        [
+          buildCreateSigningRequestPayload,
+          resolvedClient,
+          navigate,
+          clearDraft,
+          onUnauthorized,
+          selectedSmartAccountId,
+        ],
       ),
     );
 
@@ -611,8 +611,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
           <p className="external-auth-warning-text">
             {externalAuthGuard.externalEntryCount} authorization{" "}
             {externalAuthGuard.externalEntryCount === 1 ? "entry" : "entries"} in this transaction
-            belong to external contracts that are not this SmartAccount. The coordinator will
-            ignore these entries — only SmartAccount authorization entries will be frozen.
+            belong to external contracts that are not this SmartAccount. The coordinator will ignore
+            these entries — only SmartAccount authorization entries will be frozen.
           </p>
         </div>
         {externalAuthGuard.externalAddresses.length > 0 && (
@@ -656,7 +656,6 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
         aria-label="Create Signing Request"
       >
         <div className="create-request-form-column">
-
           {/* ── Section 1: Target & Metadata ── */}
           <fieldset className="create-request-fieldset">
             <legend className="create-request-legend">1. Target Account & Metadata</legend>
@@ -672,9 +671,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                   id={accountSelectId}
                   className="select"
                   value={selectedSmartAccountId}
-                  onChange={(changeEvent) =>
-                    setSelectedSmartAccountId(changeEvent.target.value)
-                  }
+                  onChange={(changeEvent) => setSelectedSmartAccountId(changeEvent.target.value)}
                   disabled={isAnySubmitting}
                   aria-required="true"
                   aria-invalid={showAllValidationErrors && !isAccountSelected}
@@ -759,10 +756,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
               role="group"
               aria-labelledby={`${formIdPrefix}-source-mode-label`}
             >
-              <span
-                id={`${formIdPrefix}-source-mode-label`}
-                className="field-label"
-              >
+              <span id={`${formIdPrefix}-source-mode-label`} className="field-label">
                 Authorization Source
               </span>
               <div className="create-request-radio-group">
@@ -806,9 +800,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                   disabled={isAnySubmitting}
                   placeholder="Paste base64-encoded simulated transaction XDR…"
                   aria-required="true"
-                  aria-invalid={
-                    showAllValidationErrors && !isSimulatedXdrValid
-                  }
+                  aria-invalid={showAllValidationErrors && !isSimulatedXdrValid}
                   onChange={(changeEvent) =>
                     setSimulatedTransactionXdrValue(changeEvent.target.value)
                   }
@@ -837,9 +829,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                     placeholder="Paste base64-encoded host function XDR…"
                     aria-required="true"
                     aria-invalid={showAllValidationErrors && !isHostFunctionXdrValid}
-                    onChange={(changeEvent) =>
-                      setHostFunctionXdrValue(changeEvent.target.value)
-                    }
+                    onChange={(changeEvent) => setHostFunctionXdrValue(changeEvent.target.value)}
                   />
                   {showAllValidationErrors && !isHostFunctionXdrValid && (
                     <p className="field-error" role="alert">
@@ -859,9 +849,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                     disabled={isAnySubmitting}
                     placeholder={"AAAA...\nAAAA..."}
                     aria-invalid={showAllValidationErrors && !isAuthEntryXdrsValid}
-                    onChange={(changeEvent) =>
-                      setAuthEntryXdrsValue(changeEvent.target.value)
-                    }
+                    onChange={(changeEvent) => setAuthEntryXdrsValue(changeEvent.target.value)}
                   />
                   <p className="field-hint text-meta">
                     One base64-encoded authorization entry XDR per line.
@@ -889,9 +877,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                   placeholder="1, 2, 3"
                   aria-required="true"
                   aria-invalid={showAllValidationErrors && !isContextRuleIdsValid}
-                  onChange={(changeEvent) =>
-                    setContextRuleIdsInputValue(changeEvent.target.value)
-                  }
+                  onChange={(changeEvent) => setContextRuleIdsInputValue(changeEvent.target.value)}
                 />
                 <p className="field-hint text-meta">
                   Comma-separated non-negative integers (e.g. 1, 2).
@@ -925,9 +911,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                 />
                 {minimumRecommendedExpirationLedger !== null && (
                   <p className="field-hint text-meta">
-                    Minimum recommended:{" "}
-                    <strong>{minimumRecommendedExpirationLedger}</strong> (current ledger +{" "}
-                    {configMinBufferLedgers} buffer)
+                    Minimum recommended: <strong>{minimumRecommendedExpirationLedger}</strong>{" "}
+                    (current ledger + {configMinBufferLedgers} buffer)
                   </p>
                 )}
               </div>
@@ -947,15 +932,16 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                 Allow short expiration (non-production testing only)
               </label>
               <p className="field-hint text-meta">
-                Bypasses the minimum expiration buffer check on the server. Never use in
-                production.
+                Bypasses the minimum expiration buffer check on the server. Never use in production.
               </p>
             </div>
           </fieldset>
 
           {/* ── Section 3: Participants & Quorum ── */}
           <fieldset className="create-request-fieldset">
-            <legend className="create-request-legend">3. Participants &amp; Quorum Threshold</legend>
+            <legend className="create-request-legend">
+              3. Participants &amp; Quorum Threshold
+            </legend>
 
             <div className="field">
               <label htmlFor={requiredThresholdInputId} className="field-label">
@@ -974,8 +960,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
                 onChange={(changeEvent) => setRequiredThresholdValue(changeEvent.target.value)}
               />
               <p className="field-hint text-meta">
-                Must be between 1 and {Math.min(MAX_PARTICIPANT_ROWS, participants.length)}{" "}
-                (number of configured participants).
+                Must be between 1 and {Math.min(MAX_PARTICIPANT_ROWS, participants.length)} (number
+                of configured participants).
               </p>
               {showAllValidationErrors && !isRequiredThresholdValid && (
                 <p className="field-error" role="alert">
@@ -1106,9 +1092,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
               aria-busy={isAnySubmitting}
             >
               {isAnySubmitting && <span className="btn-spinner" aria-hidden="true" />}
-              <span>
-                {isAnySubmitting ? "Creating Request…" : "Create Signing Request"}
-              </span>
+              <span>{isAnySubmitting ? "Creating Request…" : "Create Signing Request"}</span>
             </button>
 
             {isNodeDegraded && (

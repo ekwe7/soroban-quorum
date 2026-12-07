@@ -42,7 +42,11 @@ const ED25519_VERIFIER_C = "CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5I
 const WEBAUTHN_VERIFIER_C = "CC7EKIHQP3TN4CARQDND6CEOY2UXLWWC2X5GHTD5NLAT7BG5GPZIOM3F";
 const V08_WASM_HASH = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1";
 
-function buildSimulatedTxXdr(contractId: string, expirationLedger: number, fnName = "transfer"): string {
+function buildSimulatedTxXdr(
+  contractId: string,
+  expirationLedger: number,
+  fnName = "transfer",
+): string {
   const src = Keypair.random();
   const entry = new xdr.SorobanAuthorizationEntry({
     credentials: xdr.SorobanCredentials.sorobanCredentialsAddressV2(
@@ -56,7 +60,9 @@ function buildSimulatedTxXdr(contractId: string, expirationLedger: number, fnNam
     rootInvocation: new xdr.SorobanAuthorizedInvocation({
       function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
         new xdr.InvokeContractArgs({
-          contractAddress: Address.fromString(fnName === "transfer" ? SAMPLE_TARGET_C : contractId).toScAddress(),
+          contractAddress: Address.fromString(
+            fnName === "transfer" ? SAMPLE_TARGET_C : contractId,
+          ).toScAddress(),
           functionName: fnName,
           args: fnName === "transfer" ? [xdr.ScVal.scvU32(100)] : [],
         }),
@@ -77,7 +83,9 @@ function buildSimulatedTxXdr(contractId: string, expirationLedger: number, fnNam
       Operation.invokeHostFunction({
         func: xdr.HostFunction.hostFunctionTypeInvokeContract(
           new xdr.InvokeContractArgs({
-            contractAddress: Address.fromString(fnName === "transfer" ? SAMPLE_TARGET_C : contractId).toScAddress(),
+            contractAddress: Address.fromString(
+              fnName === "transfer" ? SAMPLE_TARGET_C : contractId,
+            ).toScAddress(),
             functionName: fnName,
             args: fnName === "transfer" ? [xdr.ScVal.scvU32(100)] : [],
           }),
@@ -1314,11 +1322,7 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     expect(accountRegistrationResponse.statusCode).toBe(201);
     const registeredSmartAccount = accountRegistrationResponse.json();
 
-    const firstSimulatedTransactionXdr = buildSimulatedTxXdr(
-      SAMPLE_ACCOUNT_C,
-      100_500,
-      "transfer",
-    );
+    const firstSimulatedTransactionXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500, "transfer");
     const secondSimulatedTransactionXdr = buildSimulatedTxXdr(
       SAMPLE_ACCOUNT_C,
       100_600,
@@ -1812,9 +1816,7 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     const rpcClient = createRpcHarness();
     const feePayerKeypair = Keypair.random();
     const submittedTransactionHash = "d".repeat(64);
-    let polledTransactionOutcome: Awaited<
-      ReturnType<StellarRpcClient["getTransactionOutcome"]>
-    > = {
+    let polledTransactionOutcome: Awaited<ReturnType<StellarRpcClient["getTransactionOutcome"]>> = {
       status: "NOT_FOUND",
       ledgerNumber: null,
     };
@@ -2077,8 +2079,7 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
         sessionId: createdRequest.sessions[0].id,
         submissionChannel: params.submissionChannel,
         status: params.attemptStatus,
-        feePayerAddress:
-          params.submissionChannel === "RPC" ? feePayerKeypair.publicKey() : null,
+        feePayerAddress: params.submissionChannel === "RPC" ? feePayerKeypair.publicKey() : null,
         assembledTxXdr: null,
         txHash: params.txHash,
         ledgerNumber: null,
@@ -2123,7 +2124,10 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
     );
 
     const [failedRequestDetail, expiredRequestDetail, relayerRequestDetail] = await Promise.all([
-      application.inject({ method: "GET", url: `/v1/signing-requests/${failedRpcRecord.requestId}` }),
+      application.inject({
+        method: "GET",
+        url: `/v1/signing-requests/${failedRpcRecord.requestId}`,
+      }),
       application.inject({
         method: "GET",
         url: `/v1/signing-requests/${expiredNotFoundRecord.requestId}`,
@@ -3818,8 +3822,7 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
       .orderBy(asc(auditEvents.seq));
     const createdAuditEvent = orderedAuditEvents.find(
       (eventRow) =>
-        eventRow.entityId === createdRequest.id &&
-        eventRow.eventType === "SIGNING_REQUEST_CREATED",
+        eventRow.entityId === createdRequest.id && eventRow.eventType === "SIGNING_REQUEST_CREATED",
     );
     expect(createdAuditEvent?.payload).toMatchObject({
       allowExternalAuthEntries: true,
@@ -3895,7 +3898,11 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
           title,
           requiredThreshold: 1,
           contextRuleIds: [0],
-          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger, "transfer"),
+          simulatedTransactionXdr: buildSimulatedTxXdr(
+            SAMPLE_ACCOUNT_C,
+            expirationLedger,
+            "transfer",
+          ),
           participants: [
             {
               signerType: "ED25519_EXTERNAL",
@@ -3959,11 +3966,7 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
       101_000,
       true,
     );
-    const failedRequest = await submitViaRelayer(
-      "Relayer Failed Tx",
-      failedRelayerJobId,
-      101_001,
-    );
+    const failedRequest = await submitViaRelayer("Relayer Failed Tx", failedRelayerJobId, 101_001);
 
     const tickResult = await runWorkerTick({
       db: conn.db,
@@ -4061,7 +4064,11 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
           title,
           requiredThreshold: 1,
           contextRuleIds: [0],
-          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger, "transfer"),
+          simulatedTransactionXdr: buildSimulatedTxXdr(
+            SAMPLE_ACCOUNT_C,
+            expirationLedger,
+            "transfer",
+          ),
           participants: [
             {
               signerType: "ED25519_EXTERNAL",

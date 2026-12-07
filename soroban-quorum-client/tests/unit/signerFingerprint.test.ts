@@ -48,9 +48,7 @@ describe("computeParticipantFingerprint", () => {
         publicKeyHex: `  ${ED25519_PUBLIC_KEY_HEX}  `,
       });
 
-      expect(fingerprint).toBe(
-        `ed25519:${VALID_CONTRACT_ID_ALPHA}:${ED25519_PUBLIC_KEY_HEX}`,
-      );
+      expect(fingerprint).toBe(`ed25519:${VALID_CONTRACT_ID_ALPHA}:${ED25519_PUBLIC_KEY_HEX}`);
     });
 
     it("produces the same fingerprint regardless of hex casing", () => {

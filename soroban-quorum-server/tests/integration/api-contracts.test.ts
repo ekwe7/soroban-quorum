@@ -152,10 +152,10 @@ function buildSignedOuterSubmissionTransactionXdr(params: {
   return outerTransaction.toXDR();
 }
 
-function signEd25519Payload(params: {
-  signerKeypair: Keypair;
-  digestHex: string;
-}): { signatureHex: string; publicKeyHex: string } {
+function signEd25519Payload(params: { signerKeypair: Keypair; digestHex: string }): {
+  signatureHex: string;
+  publicKeyHex: string;
+} {
   const digestBytes = Buffer.from(params.digestHex, "hex");
   const rawSignature = params.signerKeypair.sign(digestBytes);
   return {
@@ -1145,7 +1145,11 @@ describe("Negative API Contracts & Day 2 Regression Suite", () => {
     const rpcClient = createMockRpcClient();
     const transactionStatusesByHash = new Map<
       string,
-      { status: "SUCCESS" | "FAILED" | "NOT_FOUND"; ledgerNumber: number | null; errorMessage?: string }
+      {
+        status: "SUCCESS" | "FAILED" | "NOT_FOUND";
+        ledgerNumber: number | null;
+        errorMessage?: string;
+      }
     >();
     rpcClient.getTransactionOutcome = async (transactionHash: string) =>
       transactionStatusesByHash.get(transactionHash) ?? { status: "NOT_FOUND", ledgerNumber: null };

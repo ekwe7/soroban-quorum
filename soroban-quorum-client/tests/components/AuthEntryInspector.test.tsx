@@ -119,9 +119,7 @@ describe("AuthEntryInspector", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("button", { name: /Inspect Assembled AuthPayload/i }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Inspect Assembled AuthPayload/i })).toBeDisabled();
 
     rerender(
       <AuthEntryInspector
@@ -141,9 +139,7 @@ describe("AuthEntryInspector", () => {
       />,
     );
 
-    expect(
-      screen.getByRole("button", { name: /Inspect Assembled AuthPayload/i }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Inspect Assembled AuthPayload/i })).toBeDisabled();
   });
 
   it("calls assembleAuthorization and renders assembledAuthEntryXdrs on 200", async () => {

@@ -60,9 +60,7 @@ describe("SettingsPage", () => {
   it("renders all 6 /v1/config fields in a strictly read-only section", async () => {
     renderSettingsPage();
 
-    expect(
-      await screen.findByText("Test SDF Network ; September 2015"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Test SDF Network ; September 2015")).toBeInTheDocument();
     expect(screen.getByText("https://soroban-testnet.stellar.org")).toBeInTheDocument();
     expect(screen.getByText("quorum.example.com")).toBeInTheDocument();
     expect(screen.getByText("120 ledgers")).toBeInTheDocument();

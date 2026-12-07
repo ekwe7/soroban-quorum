@@ -260,7 +260,9 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
       ).json();
       expect(confirmedDetail.status).toBe("EXECUTED");
       expect(
-        confirmedDetail.sessions.every((session: { status: string }) => session.status !== "ACTIVE"),
+        confirmedDetail.sessions.every(
+          (session: { status: string }) => session.status !== "ACTIVE",
+        ),
       ).toBe(true);
 
       const [confirmedAttempt] = await conn.db

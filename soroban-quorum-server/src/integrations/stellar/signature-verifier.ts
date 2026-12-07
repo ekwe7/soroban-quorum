@@ -37,7 +37,9 @@ export function verifyEd25519ExternalSignature(params: {
   }
   const kp = Keypair.fromPublicKey(StrKey.encodeEd25519PublicKey(pkBytes));
   if (!kp.verify(params.authDigest, sigBytes)) {
-    throw new AuthorizationIntegrityError("Ed25519 signature verification failed against authDigest");
+    throw new AuthorizationIntegrityError(
+      "Ed25519 signature verification failed against authDigest",
+    );
   }
 }
 
@@ -167,15 +169,21 @@ export function verifyWebAuthnSignature(params: {
 
   const expectedRpIdHash = crypto.createHash("sha256").update(params.policy.expectedRpId).digest();
   if (!authenticatorData.subarray(0, 32).equals(expectedRpIdHash)) {
-    throw new AuthorizationIntegrityError("WebAuthn rpIdHash mismatch against configured WEBAUTHN_RP_ID");
+    throw new AuthorizationIntegrityError(
+      "WebAuthn rpIdHash mismatch against configured WEBAUTHN_RP_ID",
+    );
   }
 
   const flags = authenticatorData[32];
   if ((flags & FLAG_UP) === 0) {
-    throw new AuthorizationIntegrityError("WebAuthn authenticatorData UP (User Present) flag missing");
+    throw new AuthorizationIntegrityError(
+      "WebAuthn authenticatorData UP (User Present) flag missing",
+    );
   }
   if ((flags & FLAG_UV) === 0) {
-    throw new AuthorizationIntegrityError("WebAuthn authenticatorData UV (User Verified) flag missing");
+    throw new AuthorizationIntegrityError(
+      "WebAuthn authenticatorData UV (User Verified) flag missing",
+    );
   }
   if ((flags & FLAG_BS) !== 0 && (flags & FLAG_BE) === 0) {
     throw new AuthorizationIntegrityError("WebAuthn invalid BE/BS backup flag combination");

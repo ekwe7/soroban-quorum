@@ -280,8 +280,9 @@ export function SigningSessionPage({ client }: SigningSessionPageProps) {
           <div className="banner banner--danger" role="alert">
             <strong>Signatures Closed</strong>
             <p className="session-banner-text">
-              This signing request is {isLedgerExpired ? "expired" : signingRequest.status.toLowerCase()}{" "}
-              and no longer accepts new signatures.
+              This signing request is{" "}
+              {isLedgerExpired ? "expired" : signingRequest.status.toLowerCase()} and no longer
+              accepts new signatures.
             </p>
           </div>
         )}

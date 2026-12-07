@@ -46,97 +46,94 @@ function isValidHttpOrigin(originCandidate: string): boolean {
   }
 }
 
-const envSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3001),
-  HOST: z.string().min(1).default("0.0.0.0"),
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
-  CORS_ORIGIN: z.string().min(1).default("http://localhost:5173"),
-  DATABASE_URL: z
-    .string()
-    .min(1)
-    .default("postgresql://quorum:quorum_dev_password@localhost:5437/soroban_quorum"),
-  STELLAR_NETWORK_PASSPHRASE: z
-    .string()
-    .min(1)
-    .default("Test SDF Network ; September 2015"),
-  SOROBAN_RPC_URL: z.string().url().default("https://soroban-testnet.stellar.org"),
-  AUTH_EXPIRATION_MIN_BUFFER_LEDGERS: z.coerce.number().int().min(1).default(120),
-  WEBAUTHN_RP_ID: z.string().min(1).default("localhost"),
-  WEBAUTHN_ALLOWED_ORIGINS: z
-    .string()
-    .default("http://localhost:5173,http://localhost:3001"),
-  RELAYER_URL: z
-    .string()
-    .optional()
-    .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined))
-    .refine((v) => !v || /^https?:\/\//.test(v), "RELAYER_URL must be an http(s) URL"),
-  RELAYER_API_KEY: z
-    .string()
-    .optional()
-    .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
-  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
-  OUTBOUND_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
-  BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(10_485_760).default(1_048_576),
-  RATE_LIMIT_MAX: z.coerce.number().int().min(0).max(100_000).default(120),
-  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
-  WORKER_RUN_ONCE: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((rawFlag) => rawFlag === "true"),
-  OPERATOR_API_TOKEN: z
-    .string()
-    .optional()
-    .transform((rawToken) =>
-      rawToken && rawToken.trim().length > 0 ? rawToken.trim() : undefined,
-    )
-    .refine(
-      (trimmedToken) => !trimmedToken || trimmedToken.length >= 16,
-      "OPERATOR_API_TOKEN must be at least 16 characters when configured",
-    ),
-  ALLOW_UNAUTHENTICATED_PROXY_MODE: z
-    .enum(["true", "false"])
-    .default("false")
-    .transform((rawFlag) => rawFlag === "true"),
-}).superRefine((parsedEnvironment, refinementContext) => {
-  const parsedCorsOrigins = parseCommaSeparatedList(parsedEnvironment.CORS_ORIGIN);
-  if (parsedCorsOrigins.length === 0) {
-    refinementContext.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["CORS_ORIGIN"],
-      message: "CORS_ORIGIN must include at least one valid origin or '*'",
-    });
-  } else if (parsedCorsOrigins.includes("*") && parsedCorsOrigins.length > 1) {
-    refinementContext.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["CORS_ORIGIN"],
-      message: "CORS_ORIGIN cannot mix wildcard '*' with explicit origins",
-    });
-  } else {
-    for (const originEntry of parsedCorsOrigins) {
-      if (originEntry !== "*" && !isValidHttpOrigin(originEntry)) {
-        refinementContext.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["CORS_ORIGIN"],
-          message: `Invalid CORS_ORIGIN entry "${originEntry}": expected http(s) origin without path`,
-        });
+const envSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.coerce.number().int().min(1).max(65535).default(3001),
+    HOST: z.string().min(1).default("0.0.0.0"),
+    LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+    CORS_ORIGIN: z.string().min(1).default("http://localhost:5173"),
+    DATABASE_URL: z
+      .string()
+      .min(1)
+      .default("postgresql://quorum:quorum_dev_password@localhost:5437/soroban_quorum"),
+    STELLAR_NETWORK_PASSPHRASE: z.string().min(1).default("Test SDF Network ; September 2015"),
+    SOROBAN_RPC_URL: z.string().url().default("https://soroban-testnet.stellar.org"),
+    AUTH_EXPIRATION_MIN_BUFFER_LEDGERS: z.coerce.number().int().min(1).default(120),
+    WEBAUTHN_RP_ID: z.string().min(1).default("localhost"),
+    WEBAUTHN_ALLOWED_ORIGINS: z.string().default("http://localhost:5173,http://localhost:3001"),
+    RELAYER_URL: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined))
+      .refine((v) => !v || /^https?:\/\//.test(v), "RELAYER_URL must be an http(s) URL"),
+    RELAYER_API_KEY: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
+    OUTBOUND_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
+    BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(10_485_760).default(1_048_576),
+    RATE_LIMIT_MAX: z.coerce.number().int().min(0).max(100_000).default(120),
+    RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+    WORKER_RUN_ONCE: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((rawFlag) => rawFlag === "true"),
+    OPERATOR_API_TOKEN: z
+      .string()
+      .optional()
+      .transform((rawToken) =>
+        rawToken && rawToken.trim().length > 0 ? rawToken.trim() : undefined,
+      )
+      .refine(
+        (trimmedToken) => !trimmedToken || trimmedToken.length >= 16,
+        "OPERATOR_API_TOKEN must be at least 16 characters when configured",
+      ),
+    ALLOW_UNAUTHENTICATED_PROXY_MODE: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((rawFlag) => rawFlag === "true"),
+  })
+  .superRefine((parsedEnvironment, refinementContext) => {
+    const parsedCorsOrigins = parseCommaSeparatedList(parsedEnvironment.CORS_ORIGIN);
+    if (parsedCorsOrigins.length === 0) {
+      refinementContext.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["CORS_ORIGIN"],
+        message: "CORS_ORIGIN must include at least one valid origin or '*'",
+      });
+    } else if (parsedCorsOrigins.includes("*") && parsedCorsOrigins.length > 1) {
+      refinementContext.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["CORS_ORIGIN"],
+        message: "CORS_ORIGIN cannot mix wildcard '*' with explicit origins",
+      });
+    } else {
+      for (const originEntry of parsedCorsOrigins) {
+        if (originEntry !== "*" && !isValidHttpOrigin(originEntry)) {
+          refinementContext.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["CORS_ORIGIN"],
+            message: `Invalid CORS_ORIGIN entry "${originEntry}": expected http(s) origin without path`,
+          });
+        }
       }
     }
-  }
 
-  if (
-    parsedEnvironment.NODE_ENV === "production" &&
-    !parsedEnvironment.OPERATOR_API_TOKEN &&
-    !parsedEnvironment.ALLOW_UNAUTHENTICATED_PROXY_MODE
-  ) {
-    refinementContext.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["OPERATOR_API_TOKEN"],
-      message:
-        "NODE_ENV=production requires OPERATOR_API_TOKEN (min 16 characters) or explicit ALLOW_UNAUTHENTICATED_PROXY_MODE=true",
-    });
-  }
-});
+    if (
+      parsedEnvironment.NODE_ENV === "production" &&
+      !parsedEnvironment.OPERATOR_API_TOKEN &&
+      !parsedEnvironment.ALLOW_UNAUTHENTICATED_PROXY_MODE
+    ) {
+      refinementContext.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["OPERATOR_API_TOKEN"],
+        message:
+          "NODE_ENV=production requires OPERATOR_API_TOKEN (min 16 characters) or explicit ALLOW_UNAUTHENTICATED_PROXY_MODE=true",
+      });
+    }
+  });
 
 export interface QuorumConfig {
   nodeEnv: "development" | "test" | "production";

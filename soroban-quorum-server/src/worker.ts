@@ -24,10 +24,7 @@ async function main() {
       })
     : undefined;
 
-  logger.info(
-    { config: redactConfigForLogs(config) },
-    "Soroban Quorum worker started",
-  );
+  logger.info({ config: redactConfigForLogs(config) }, "Soroban Quorum worker started");
 
   let running = true;
   const shutdown = async () => {

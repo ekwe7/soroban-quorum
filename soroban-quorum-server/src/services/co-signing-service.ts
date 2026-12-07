@@ -76,8 +76,7 @@ export interface CoSigningServiceDeps {
 type QuorumDatabaseTransaction = Parameters<Parameters<QuorumDb["transaction"]>[0]>[0];
 
 type SignatureSubmissionTransactionResult =
-  | { expired: true; targetExpirationLedger: number }
-  | { expired: false };
+  { expired: true; targetExpirationLedger: number } | { expired: false };
 
 type AuthorizationAssemblyTransactionResult =
   | {
@@ -193,11 +192,13 @@ export class CoSigningService {
     });
   }
 
-  async listSmartAccounts(queryOptions: {
-    limit?: number;
-    offset?: number;
-    search?: string;
-  } = {}): Promise<{
+  async listSmartAccounts(
+    queryOptions: {
+      limit?: number;
+      offset?: number;
+      search?: string;
+    } = {},
+  ): Promise<{
     accounts: SmartAccountDto[];
     total: number;
     limit: number;
@@ -745,13 +746,15 @@ export class CoSigningService {
     return this.getSigningRequest(requestId);
   }
 
-  async listSigningRequests(queryOptions: {
-    limit?: number;
-    offset?: number;
-    status?: SigningRequestStatus;
-    smartAccountId?: string;
-    search?: string;
-  } = {}): Promise<{
+  async listSigningRequests(
+    queryOptions: {
+      limit?: number;
+      offset?: number;
+      status?: SigningRequestStatus;
+      smartAccountId?: string;
+      search?: string;
+    } = {},
+  ): Promise<{
     requests: SigningRequestSummaryDto[];
     total: number;
     limit: number;
@@ -845,10 +848,7 @@ export class CoSigningService {
   }
 
   async getSigningRequest(id: string): Promise<SigningRequestDetailDto> {
-    const [reqRow] = await this.db
-      .select()
-      .from(signingRequests)
-      .where(eq(signingRequests.id, id));
+    const [reqRow] = await this.db.select().from(signingRequests).where(eq(signingRequests.id, id));
     if (!reqRow) {
       throw new NotFoundError(`SigningRequest ${id} not found`);
     }
@@ -1236,11 +1236,7 @@ export class CoSigningService {
           );
         }
 
-        await this.assertValidActiveSession(
-          databaseTransaction,
-          signingRequestId,
-          input.sessionId,
-        );
+        await this.assertValidActiveSession(databaseTransaction, signingRequestId, input.sessionId);
 
         if (input.expectedFrozenContextHash.toLowerCase() !== signingRequestRow.frozenContextHash) {
           throw new AuthorizationIntegrityError(
@@ -1271,7 +1267,9 @@ export class CoSigningService {
           .orderBy(asc(authorizationEntries.entryIndex));
 
         const targetEntry = input.authorizationEntryId
-          ? entries.find((authorizationEntry) => authorizationEntry.id === input.authorizationEntryId)
+          ? entries.find(
+              (authorizationEntry) => authorizationEntry.id === input.authorizationEntryId,
+            )
           : entries[0];
         if (!targetEntry) {
           throw new NotFoundError("Target authorization entry not found for signing request");
@@ -1291,7 +1289,8 @@ export class CoSigningService {
           .where(eq(signingParticipants.signingRequestId, signingRequestId));
 
         const participant = participants.find(
-          (candidateParticipant) => candidateParticipant.signerFingerprint === computedSignerFingerprint,
+          (candidateParticipant) =>
+            candidateParticipant.signerFingerprint === computedSignerFingerprint,
         );
         if (!participant) {
           throw new AuthorizationIntegrityError(
