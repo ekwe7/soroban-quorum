@@ -1,0 +1,245 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  WebAuthnSigningPanel,
+  type WebAuthnSigningPanelProps,
+} from "../../src/components/domain/WebAuthnSigningPanel";
+import { ApiClientError } from "../../src/services/apiErrors";
+import type {
+  AuthorizationEntryDto,
+  SigningParticipantDto,
+  SigningRequestDetailDto,
+} from "../../src/types/api";
+
+const VALID_REQUEST_UUID = "550e8400-e29b-41d4-a716-446655440001";
+const VALID_SESSION_UUID = "770e8400-e29b-41d4-a716-446655440001";
+const VALID_VERIFIER_ADDRESS = `C${"B".repeat(55)}`;
+const VALID_WEBAUTHN_PUBKEY_HEX = `04${"a".repeat(128)}`;
+const VALID_FROZEN_HASH = "b".repeat(64);
+
+const DEFAULT_ENTRY: AuthorizationEntryDto = {
+  id: "entry-1",
+  entryIndex: 0,
+  entryRole: "ROOT",
+  nonce: "123456",
+  signatureExpirationLedger: 5000,
+  contextRuleIds: [1],
+  signaturePayloadHex: "aa".repeat(32),
+  authDigestHex: "bb".repeat(32),
+  rootInvocationXdr: "AAAAAQ==",
+  unsignedEntryXdr: "AAAAAg==",
+};
+
+const WEBAUTHN_PARTICIPANT: SigningParticipantDto = {
+  id: "part-webauthn-1",
+  signerType: "WEBAUTHN_EXTERNAL",
+  signerFingerprint: "fp-webauthn-1",
+  verifierAddress: VALID_VERIFIER_ADDRESS,
+  publicKeyHex: VALID_WEBAUTHN_PUBKEY_HEX,
+  credentialIdBase64Url: "AQIDBA==",
+  accountAddress: null,
+  label: "Alice Passkey",
+};
+
+function buildMockAssertionCredential() {
+  const authenticatorData = new Uint8Array([1, 2, 3, 4]).buffer;
+  const clientDataJSON = new Uint8Array([5, 6, 7, 8]).buffer;
+  const signature = new Uint8Array([9, 10, 11, 12]).buffer;
+
+  return {
+    id: "AQIDBA",
+    type: "public-key",
+    response: {
+      authenticatorData,
+      clientDataJSON,
+      signature,
+    },
+  } as unknown as PublicKeyCredential;
+}
+
+function renderPanel(overrides: Partial<WebAuthnSigningPanelProps> = {}) {
+  const defaultProps: WebAuthnSigningPanelProps = {
+    signingRequestId: VALID_REQUEST_UUID,
+    sessionId: VALID_SESSION_UUID,
+    frozenContextHash: VALID_FROZEN_HASH,
+    authDigestScheme: "preimage-v1",
+    webauthnRpId: "quorum.example.com",
+    participants: [WEBAUTHN_PARTICIPANT],
+    entries: [DEFAULT_ENTRY],
+    isSigningDisabled: false,
+    submitSignature: vi.fn().mockResolvedValue({
+      id: VALID_REQUEST_UUID,
+      verifiedSignatureCount: 1,
+    } as SigningRequestDetailDto),
+    onSignatureSubmitted: vi.fn(),
+    onRefreshRequest: vi.fn(),
+    onUnauthorized: vi.fn(),
+    ...overrides,
+  };
+
+  render(<WebAuthnSigningPanel {...defaultProps} />);
+  return defaultProps;
+}
+
+function mockCredentialsGet(implementation: ReturnType<typeof vi.fn>) {
+  Object.defineProperty(navigator, "credentials", {
+    configurable: true,
+    value: {
+      get: implementation,
+    },
+  });
+}
+
+describe("WebAuthnSigningPanel", () => {
+  const originalCredentials = navigator.credentials;
+
+  afterEach(() => {
+    Object.defineProperty(navigator, "credentials", {
+      configurable: true,
+      value: originalCredentials,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it("calls navigator.credentials.get and submits base64url assertion fields", async () => {
+    const user = userEvent.setup();
+    const credentialsGetMock = vi.fn().mockResolvedValue(buildMockAssertionCredential());
+    mockCredentialsGet(credentialsGetMock);
+
+    const props = renderPanel();
+
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+
+    await waitFor(() => {
+      expect(credentialsGetMock).toHaveBeenCalledOnce();
+    });
+
+    const getOptions = credentialsGetMock.mock.calls[0]?.[0] as CredentialRequestOptions;
+    expect(getOptions.publicKey?.rpId).toBe("quorum.example.com");
+    expect(getOptions.publicKey?.allowCredentials).toHaveLength(1);
+    const challengeBytes = new Uint8Array(getOptions.publicKey?.challenge as ArrayBuffer);
+    expect(challengeBytes[0]).toBe(0xaa);
+    expect(challengeBytes).toHaveLength(32);
+
+    await waitFor(() => {
+      expect(props.submitSignature).toHaveBeenCalledWith(VALID_REQUEST_UUID, {
+        signerType: "WEBAUTHN_EXTERNAL",
+        authorizationEntryId: "entry-1",
+        sessionId: VALID_SESSION_UUID,
+        expectedFrozenContextHash: VALID_FROZEN_HASH,
+        verifierAddress: VALID_VERIFIER_ADDRESS,
+        publicKeyHex: VALID_WEBAUTHN_PUBKEY_HEX,
+        authenticatorDataBase64Url: "AQIDBA",
+        clientDataJsonBase64Url: "BQYHCA",
+        signatureBase64Url: "CQoLDA",
+      });
+    });
+
+    expect(
+      await screen.findByText("WebAuthn passkey signature verified and recorded."),
+    ).toBeInTheDocument();
+  });
+
+  it("supports discoverable passkeys when credentialIdBase64Url is null", async () => {
+    const user = userEvent.setup();
+    const credentialsGetMock = vi.fn().mockResolvedValue(buildMockAssertionCredential());
+    mockCredentialsGet(credentialsGetMock);
+
+    renderPanel({
+      participants: [{ ...WEBAUTHN_PARTICIPANT, credentialIdBase64Url: null }],
+    });
+
+    expect(
+      screen.getByText(/Discoverable passkey \(any matching credential\)/i),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+
+    await waitFor(() => {
+      expect(credentialsGetMock).toHaveBeenCalledOnce();
+    });
+
+    const getOptions = credentialsGetMock.mock.calls[0]?.[0] as CredentialRequestOptions;
+    expect(getOptions.publicKey?.allowCredentials).toBeUndefined();
+  });
+
+  it("handles NotAllowedError when the user cancels the passkey prompt", async () => {
+    const user = userEvent.setup();
+    const notAllowedError = new DOMException("The operation was aborted", "NotAllowedError");
+    const credentialsGetMock = vi.fn().mockRejectedValue(notAllowedError);
+    mockCredentialsGet(credentialsGetMock);
+
+    const props = renderPanel();
+
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+
+    expect(
+      await screen.findByText(/Passkey prompt was cancelled or timed out/i),
+    ).toBeInTheDocument();
+    expect(props.submitSignature).not.toHaveBeenCalled();
+  });
+
+  it("handles 422, 410, and 401 API responses cleanly", async () => {
+    const user = userEvent.setup();
+    const credentialsGetMock = vi.fn().mockResolvedValue(buildMockAssertionCredential());
+    mockCredentialsGet(credentialsGetMock);
+
+    const submitMock = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 422,
+          code: "INVALID_SIGNATURE",
+          message: "Passkey secp256r1 verification failed",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 410,
+          code: "EXPIRED",
+          message: "Request expired",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 401,
+          code: "UNAUTHORIZED",
+          message: "Bearer token required",
+        }),
+      );
+
+    const onRefreshRequest = vi.fn();
+    const onUnauthorized = vi.fn();
+
+    renderPanel({
+      submitSignature: submitMock,
+      onRefreshRequest,
+      onUnauthorized,
+    });
+
+    // 422
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+    const alertBanner = await screen.findByRole("alert");
+    expect(alertBanner).toHaveTextContent("Passkey secp256r1 verification failed");
+
+    // 410
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+    await waitFor(() => {
+      expect(onRefreshRequest).toHaveBeenCalledOnce();
+    });
+
+    // 401
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+    await waitFor(() => {
+      expect(onUnauthorized).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("disables Sign with Passkey when isSigningDisabled is true", () => {
+    mockCredentialsGet(vi.fn());
+    renderPanel({ isSigningDisabled: true });
+
+    expect(screen.getByRole("button", { name: /Sign with Passkey/i })).toBeDisabled();
+  });
+});
