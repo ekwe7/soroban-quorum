@@ -8,6 +8,7 @@ import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
+import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -20,16 +21,7 @@ export function AppRoutes() {
         <Route path="/accounts/:accountId" element={<SmartAccountDetailPage />} />
         <Route path="/requests" element={<SigningRequestsPage />} />
         <Route path="/requests/new" element={<CreateSigningRequestPage />} />
-        <Route
-          path="/requests/:requestId"
-          element={
-            <RoutePlaceholder
-              routeId="request-detail"
-              title="Signing Request Workspace"
-              description="Frozen context summary, authorization entries, and participant signature progress."
-            />
-          }
-        />
+        <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
         <Route
           path="/requests/:requestId/sessions/:sessionId"
           element={
