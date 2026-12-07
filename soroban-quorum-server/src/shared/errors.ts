@@ -58,3 +58,9 @@ export class BlockchainSubmissionError extends QuorumError {
     super("BLOCKCHAIN_SUBMISSION_ERROR", message, 502, details);
   }
 }
+
+export class RateLimitExceededError extends QuorumError {
+  constructor(message = "Rate limit exceeded", details?: Record<string, unknown>) {
+    super("RATE_LIMIT_EXCEEDED", message, 429, details);
+  }
+}

@@ -10,6 +10,7 @@ import { createSmartAccountRoutes } from "./routes/smart-accounts.js";
 import { createSigningRequestRoutes } from "./routes/signing-requests.js";
 import { createAuditRoutes } from "./routes/audit.js";
 import { createOperatorAuthHook } from "./middleware/auth.js";
+import { createRateLimitHook } from "./middleware/rate-limit.js";
 import { CoSigningService } from "./services/co-signing-service.js";
 
 export interface BuildAppOptions {
@@ -21,10 +22,23 @@ export interface BuildAppOptions {
 
 export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
+    bodyLimit: opts.config.bodyLimitBytes,
     logger: {
       level: opts.config.logLevel,
       redact: ["req.headers.authorization", "res.headers.set-cookie"],
     },
+  });
+
+  app.addHook("onRequest", createRateLimitHook(opts.config));
+
+  app.addHook("onSend", async (request, reply) => {
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Referrer-Policy", "no-referrer");
+    const requestPath = request.url.split("?")[0] ?? request.url;
+    if (requestPath.startsWith("/v1/")) {
+      reply.header("Cache-Control", "no-store");
+    }
   });
 
   await app.register(cors, {
