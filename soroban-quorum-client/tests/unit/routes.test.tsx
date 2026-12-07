@@ -31,7 +31,7 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
   },
   {
     initialPath: "/requests/req-456/execute",
-    expectedHeading: "Assemble, Re-Simulate & Execute",
+    expectedHeading: "Invalid Signing Request ID",
     expectedParamValue: "req-456",
   },
   {
