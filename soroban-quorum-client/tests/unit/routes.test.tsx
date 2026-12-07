@@ -1,9 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
 
 interface RouteExpectation {
@@ -77,9 +74,6 @@ describe("App route resolution", () => {
     vi.restoreAllMocks();
   });
 
-  it.each(ROUTE_CASES)(
-    "resolves $initialPath to $expectedHeading",
-    async ({ initialPath, expectedHeading, expectedParamValue }) => {
   it.each(ROUTE_CASES)(
     "resolves $initialPath to $expectedHeading",
     async ({ initialPath, expectedHeading, expectedParamValue }) => {

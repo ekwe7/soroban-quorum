@@ -4,7 +4,6 @@ import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
 import { DashboardPage } from "./pages/DashboardPage";
-import { AppShell } from "./components/AppShell";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 
 export function AppRoutes() {
@@ -13,39 +12,6 @@ export function AppRoutes() {
       <Route element={<AppShell />}>
         <Route path="/" element={<DashboardPage />} />
         <Route
-          path="/accounts"
-          element={
-            <RoutePlaceholder
-              routeId="accounts-list"
-              title="Smart Accounts"
-              description="Registered Soroban SmartAccount contracts, WASM hashes, and auth digest schemes."
-            />
-          }
-        />
-        <Route
-          path="/accounts/:accountId"
-          element={
-            <RoutePlaceholder
-              routeId="account-detail"
-              title="Smart Account Detail"
-              description="Contract metadata, digest scheme diagnostics, and associated signing requests."
-        <Route
-          path="/"
-          element={
-            <RoutePlaceholder
-              routeId="overview"
-              title="Operational Overview"
-              description="Dashboard summary of RPC readiness, pending quorum requests, and recent outcomes."
-            />
-          }
-        />
-        <Route
-          path="/requests"
-          element={
-            <RoutePlaceholder
-              routeId="requests-list"
-              title="Signing Requests"
-              description="Operational queue of multi-party authorization requests across lifecycle states."
           path="/accounts"
           element={
             <RoutePlaceholder
@@ -176,15 +142,6 @@ export function App() {
       </OperatorAuthProvider>
     </ErrorBoundary>
   );
-
-  if (hasRouterContext) {
-    return applicationTree;
-  }
-
-  return <BrowserRouter>{applicationTree}</BrowserRouter>;
-
-export function App() {
-  const hasRouterContext = useInRouterContext();
 
   if (hasRouterContext) {
     return applicationTree;
