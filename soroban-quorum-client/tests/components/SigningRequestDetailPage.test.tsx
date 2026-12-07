@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
 import { OperatorAuthProvider } from "../../src/context/OperatorAuthContext";
+import { CloneRequestDraftProvider, useCloneRequestDraft } from "../../src/hooks/useCloneRequestDraft";
 import {
   SigningRequestDetailPage,
   type SigningRequestDetailClient,
@@ -121,6 +122,11 @@ function buildReadinessClient(latestLedger = 4000): NodeStatusClient {
   };
 }
 
+function ClonedDraftProbe() {
+  const { draft } = useCloneRequestDraft();
+  return <pre data-testid="create-request-draft-probe">{JSON.stringify(draft)}</pre>;
+}
+
 function renderDetailPage({
   initialPath = `/requests/${VALID_REQUEST_UUID}`,
   client,
@@ -137,33 +143,39 @@ function renderDetailPage({
     <MemoryRouter initialEntries={[initialPath]}>
       <OperatorAuthProvider>
         <NodeStatusProvider readinessClient={resolvedReadinessClient}>
-          <OperatorAuthModal />
-          <Routes>
-            <Route
-              path="/requests/:requestId"
-              element={<SigningRequestDetailPage client={resolvedClient} />}
-            />
-            <Route
-              path="/requests/:requestId/sessions/:sessionId"
-              element={<span data-testid="signing-session-page">Session Workspace</span>}
-            />
-            <Route
-              path="/requests/:requestId/execute"
-              element={<span data-testid="execute-page">Execute Workspace</span>}
-            />
-            <Route
-              path="/requests/:requestId/audit"
-              element={<span data-testid="audit-page">Audit Trail</span>}
-            />
-            <Route
-              path="/requests"
-              element={<span data-testid="requests-list-page">Requests List</span>}
-            />
-            <Route
-              path="/accounts/:accountId"
-              element={<span data-testid="account-detail-page">Account Detail</span>}
-            />
-          </Routes>
+          <CloneRequestDraftProvider>
+            <OperatorAuthModal />
+            <Routes>
+              <Route
+                path="/requests/:requestId"
+                element={<SigningRequestDetailPage client={resolvedClient} />}
+              />
+              <Route
+                path="/requests/new"
+                element={<ClonedDraftProbe />}
+              />
+              <Route
+                path="/requests/:requestId/sessions/:sessionId"
+                element={<span data-testid="signing-session-page">Session Workspace</span>}
+              />
+              <Route
+                path="/requests/:requestId/execute"
+                element={<span data-testid="execute-page">Execute Workspace</span>}
+              />
+              <Route
+                path="/requests/:requestId/audit"
+                element={<span data-testid="audit-page">Audit Trail</span>}
+              />
+              <Route
+                path="/requests"
+                element={<span data-testid="requests-list-page">Requests List</span>}
+              />
+              <Route
+                path="/accounts/:accountId"
+                element={<span data-testid="account-detail-page">Account Detail</span>}
+              />
+            </Routes>
+          </CloneRequestDraftProvider>
         </NodeStatusProvider>
       </OperatorAuthProvider>
     </MemoryRouter>,
@@ -375,5 +387,39 @@ describe("SigningRequestDetailPage", () => {
       await vi.advanceTimersByTimeAsync(15_000);
     });
     expect(mockClient.getSigningRequest).toHaveBeenCalledTimes(2);
+  });
+
+  it("hides Clone as New Request for active OPEN requests and populates draft on EXPIRED requests", async () => {
+    const user = userEvent.setup();
+    renderDetailPage();
+
+    await screen.findByRole("heading", { name: "Treasury Weekly Disbursement" });
+    expect(
+      screen.queryByRole("button", { name: "Clone as New Request" }),
+    ).not.toBeInTheDocument();
+
+    const expiredClient = buildDefaultClient({
+      getSigningRequest: vi
+        .fn()
+        .mockResolvedValue(buildSigningRequestDetail({ status: "EXPIRED" })),
+    });
+    renderDetailPage({ client: expiredClient });
+
+    const cloneButton = await screen.findByRole("button", { name: "Clone as New Request" });
+    await user.click(cloneButton);
+
+    const draftProbe = await screen.findByTestId("create-request-draft-probe");
+    const parsedDraft = JSON.parse(draftProbe.textContent ?? "{}") as Record<string, unknown>;
+    expect(parsedDraft).toMatchObject({
+      smartAccountId: VALID_ACCOUNT_UUID,
+      title: "Treasury Weekly Disbursement",
+      description: "Weekly transfer batch for operations",
+      requiredThreshold: 2,
+      contextRuleIds: [1, 2],
+      hostFunctionXdr: "AAAAAQAAAAI=",
+      authEntryXdrs: ["AAAAAg=="],
+    });
+    expect(parsedDraft).not.toHaveProperty("minExpirationLedger");
+    expect(parsedDraft).not.toHaveProperty("collectedSignatures");
   });
 });
