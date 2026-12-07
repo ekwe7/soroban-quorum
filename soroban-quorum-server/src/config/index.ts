@@ -77,6 +77,9 @@ const envSchema = z.object({
     .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
   OUTBOUND_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
+  BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(10_485_760).default(1_048_576),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(0).max(100_000).default(120),
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
   WORKER_RUN_ONCE: z
     .enum(["true", "false"])
     .default("false")
@@ -151,6 +154,9 @@ export interface QuorumConfig {
   relayerApiKey?: string;
   workerPollIntervalMs: number;
   outboundHttpTimeoutMs: number;
+  bodyLimitBytes: number;
+  rateLimitMax: number;
+  rateLimitWindowMs: number;
   workerRunOnce: boolean;
   operatorApiToken?: string;
   allowUnauthenticatedProxyMode: boolean;
@@ -188,6 +194,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     relayerApiKey: raw.RELAYER_API_KEY,
     workerPollIntervalMs: raw.WORKER_POLL_INTERVAL_MS,
     outboundHttpTimeoutMs: raw.OUTBOUND_HTTP_TIMEOUT_MS,
+    bodyLimitBytes: raw.BODY_LIMIT_BYTES,
+    rateLimitMax: raw.RATE_LIMIT_MAX,
+    rateLimitWindowMs: raw.RATE_LIMIT_WINDOW_MS,
     workerRunOnce: raw.WORKER_RUN_ONCE,
     operatorApiToken: raw.OPERATOR_API_TOKEN,
     allowUnauthenticatedProxyMode: raw.ALLOW_UNAUTHENTICATED_PROXY_MODE,
@@ -221,6 +230,9 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     relayerApiKeyConfigured: Boolean(config.relayerApiKey),
     workerPollIntervalMs: config.workerPollIntervalMs,
     outboundHttpTimeoutMs: config.outboundHttpTimeoutMs,
+    bodyLimitBytes: config.bodyLimitBytes,
+    rateLimitMax: config.rateLimitMax,
+    rateLimitWindowMs: config.rateLimitWindowMs,
     workerRunOnce: config.workerRunOnce,
     operatorAuthConfigured: Boolean(config.operatorApiToken),
     allowUnauthenticatedProxyMode: config.allowUnauthenticatedProxyMode,
