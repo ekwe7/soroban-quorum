@@ -3,6 +3,8 @@ import { AppShell } from "./components/layout/AppShell";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
+import { CloneRequestDraftProvider } from "./hooks/useCloneRequestDraft";
+import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
@@ -17,16 +19,7 @@ export function AppRoutes() {
         <Route path="/accounts" element={<SmartAccountsPage />} />
         <Route path="/accounts/:accountId" element={<SmartAccountDetailPage />} />
         <Route path="/requests" element={<SigningRequestsPage />} />
-        <Route
-          path="/requests/new"
-          element={
-            <RoutePlaceholder
-              routeId="request-create"
-              title="New Signing Request"
-              description="Proposal builder for freezing authorization entries and assigning signers."
-            />
-          }
-        />
+        <Route path="/requests/new" element={<CreateSigningRequestPage />} />
         <Route
           path="/requests/:requestId"
           element={
@@ -113,7 +106,9 @@ export function App() {
     <ErrorBoundary>
       <OperatorAuthProvider>
         <NodeStatusProvider>
-          <AppRoutes />
+          <CloneRequestDraftProvider>
+            <AppRoutes />
+          </CloneRequestDraftProvider>
         </NodeStatusProvider>
       </OperatorAuthProvider>
     </ErrorBoundary>

@@ -411,40 +411,41 @@ describe("ParticipantRowBuilder duplicate fingerprint detection", () => {
     // Add a second participant row
     await user.click(screen.getByRole("button", { name: "+ Add Participant" }));
 
-    // Fill both rows with identical data to trigger the duplicate state
+    // Fill both rows with identical data to trigger the duplicate state.
+    // Use paste() for long strings to avoid per-character typing overhead under
+    // parallel test load (which causes TestTimeoutError at 15 000 ms).
     const participant1Row = screen.getByRole("group", { name: "Participant 1" });
     const participant2Row = screen.getByRole("group", { name: "Participant 2" });
 
-    await user.type(
-      within(participant1Row).getByRole("textbox", { name: "Verifier Contract Address (C...)" }),
-      VALID_CONTRACT_ID_ALPHA,
-    );
-    await user.type(
-      within(participant1Row).getByRole("textbox", {
-        name: "Ed25519 Public Key (64 Hex Characters)",
-      }),
-      VALID_ED25519_HEX,
-    );
+    const participant1VerifierInput = within(participant1Row).getByRole("textbox", {
+      name: "Verifier Contract Address (C...)",
+    });
+    await user.click(participant1VerifierInput);
+    await user.paste(VALID_CONTRACT_ID_ALPHA);
 
-    await user.type(
-      within(participant2Row).getByRole("textbox", { name: "Verifier Contract Address (C...)" }),
-      VALID_CONTRACT_ID_ALPHA,
-    );
-    await user.type(
-      within(participant2Row).getByRole("textbox", {
-        name: "Ed25519 Public Key (64 Hex Characters)",
-      }),
-      VALID_ED25519_HEX,
-    );
+    const participant1PubKeyInput = within(participant1Row).getByRole("textbox", {
+      name: "Ed25519 Public Key (64 Hex Characters)",
+    });
+    await user.click(participant1PubKeyInput);
+    await user.paste(VALID_ED25519_HEX);
+
+    const participant2VerifierInput = within(participant2Row).getByRole("textbox", {
+      name: "Verifier Contract Address (C...)",
+    });
+    await user.click(participant2VerifierInput);
+    await user.paste(VALID_CONTRACT_ID_ALPHA);
+
+    const participant2PubKeyInput = within(participant2Row).getByRole("textbox", {
+      name: "Ed25519 Public Key (64 Hex Characters)",
+    });
+    await user.click(participant2PubKeyInput);
+    await user.paste(VALID_ED25519_HEX);
 
     expect(screen.getByText(/Duplicate signer fingerprint detected/i)).toBeInTheDocument();
 
     // Now change participant 2's verifier to a different contract ID
-    const participant2VerifierInput = within(participant2Row).getByRole("textbox", {
-      name: "Verifier Contract Address (C...)",
-    });
     await user.tripleClick(participant2VerifierInput);
-    await user.type(participant2VerifierInput, VALID_CONTRACT_ID_BETA);
+    await user.paste(VALID_CONTRACT_ID_BETA);
 
     expect(screen.queryByText(/Duplicate signer fingerprint detected/i)).not.toBeInTheDocument();
   });
