@@ -26,6 +26,7 @@ import {
 } from "../shared/errors.js";
 import { escapeLikePattern } from "../shared/schemas.js";
 import type {
+  AuditEntityType,
   AuthDigestScheme,
   FrozenAuthorizationContext,
   SigningParticipantDto,
@@ -2381,6 +2382,78 @@ export class CoSigningService {
       limit: resolvedLimit,
       offset: resolvedOffset,
       events: paginatedEvents,
+    };
+  }
+
+  async listAuditEvents(
+    queryOptions: {
+      entityType?: AuditEntityType;
+      entityId?: string;
+      eventType?: string;
+      actor?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+  ) {
+    const resolvedLimit = queryOptions.limit ?? 50;
+    const resolvedOffset = queryOptions.offset ?? 0;
+
+    const orderedAuditEvents = await this.db
+      .select()
+      .from(auditEvents)
+      .orderBy(asc(auditEvents.seq));
+    const chainIntegrity = verifyAuditChain(orderedAuditEvents);
+
+    const filterConditions: SQL[] = [];
+    if (queryOptions.entityType) {
+      filterConditions.push(eq(auditEvents.entityType, queryOptions.entityType));
+    }
+    if (queryOptions.entityId) {
+      filterConditions.push(eq(auditEvents.entityId, queryOptions.entityId));
+    }
+    if (queryOptions.eventType) {
+      filterConditions.push(eq(auditEvents.eventType, queryOptions.eventType));
+    }
+    if (queryOptions.actor) {
+      filterConditions.push(eq(auditEvents.actor, queryOptions.actor));
+    }
+
+    const whereClause = filterConditions.length > 0 ? and(...filterConditions) : undefined;
+
+    const [totalRow] = await this.db
+      .select({ totalCount: count() })
+      .from(auditEvents)
+      .where(whereClause);
+    const total = Number(totalRow?.totalCount ?? 0);
+
+    const pagedRows = await this.db
+      .select()
+      .from(auditEvents)
+      .where(whereClause)
+      .orderBy(desc(auditEvents.seq))
+      .limit(resolvedLimit)
+      .offset(resolvedOffset);
+
+    const events = pagedRows.map((auditEventRow) => ({
+      id: auditEventRow.id,
+      seq: auditEventRow.seq,
+      entityType: auditEventRow.entityType,
+      entityId: auditEventRow.entityId,
+      eventType: auditEventRow.eventType,
+      actor: auditEventRow.actor,
+      payload: auditEventRow.payload,
+      prevEventHash: auditEventRow.prevEventHash,
+      eventHash: auditEventRow.eventHash,
+      createdAt: auditEventRow.createdAt.toISOString(),
+    }));
+
+    return {
+      chainIntegrity,
+      chainValid: chainIntegrity.valid,
+      total,
+      limit: resolvedLimit,
+      offset: resolvedOffset,
+      events,
     };
   }
 }

@@ -248,6 +248,26 @@ export const getAuditTrailQuerySchema = z.object({
   offset: z.coerce.number().int().min(0).default(0),
 });
 
+const optionalFilterTextSchema = (maxLength: number) =>
+  z.preprocess((rawValue) => {
+    if (typeof rawValue !== "string") {
+      return rawValue;
+    }
+    const trimmedValue = rawValue.trim();
+    return trimmedValue.length === 0 ? undefined : trimmedValue;
+  }, z.string().max(maxLength).optional());
+
+export const listAuditEventsQuerySchema = z.object({
+  entityType: z
+    .enum(["SMART_ACCOUNT", "SIGNING_REQUEST", "SIGNING_SESSION", "TRANSACTION_ATTEMPT"])
+    .optional(),
+  entityId: z.string().uuid("entityId must be a valid UUID").optional(),
+  eventType: optionalFilterTextSchema(120),
+  actor: optionalFilterTextSchema(160),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
 /**
  * Escapes PostgreSQL LIKE/ILIKE wildcard characters (%, _, \) so user search
  * terms are matched literally inside parameterized patterns.
