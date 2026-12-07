@@ -52,15 +52,38 @@ export class StellarRpcClient {
   readonly server: rpc.Server;
   readonly rpcUrl: string;
   readonly networkPassphrase: string;
+  readonly timeoutMs: number;
 
-  constructor(rpcUrl: string, networkPassphrase: string) {
+  constructor(rpcUrl: string, networkPassphrase: string, timeoutMs = 15_000) {
     this.rpcUrl = rpcUrl;
     this.networkPassphrase = networkPassphrase;
+    this.timeoutMs = timeoutMs;
     this.server = new rpc.Server(rpcUrl, { allowHttp: rpcUrl.startsWith("http://") });
   }
 
+  private async withTimeout<T>(operationLabel: string, operation: Promise<T>): Promise<T> {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    const timeoutPromise = new Promise<never>((_resolve, reject) => {
+      timeoutHandle = setTimeout(() => {
+        reject(
+          new BlockchainSubmissionError(
+            `Soroban RPC ${operationLabel} timed out after ${this.timeoutMs}ms`,
+          ),
+        );
+      }, this.timeoutMs);
+    });
+
+    try {
+      return await Promise.race([operation, timeoutPromise]);
+    } finally {
+      if (timeoutHandle !== undefined) {
+        clearTimeout(timeoutHandle);
+      }
+    }
+  }
+
   async verifyNetworkPassphrase(): Promise<void> {
-    const network = await this.server.getNetwork();
+    const network = await this.withTimeout("getNetwork", this.server.getNetwork());
     if (network.passphrase !== this.networkPassphrase) {
       throw new ValidationError(
         `RPC network passphrase "${network.passphrase}" does not match configured "${this.networkPassphrase}"`,
@@ -69,7 +92,7 @@ export class StellarRpcClient {
   }
 
   async getLatestLedgerSequence(): Promise<number> {
-    const latest = await this.server.getLatestLedger();
+    const latest = await this.withTimeout("getLatestLedger", this.server.getLatestLedger());
     return latest.sequence;
   }
 
@@ -77,9 +100,9 @@ export class StellarRpcClient {
     wasmHashHex: string | null;
     inferredScheme: AuthDigestScheme | null;
   }> {
-    const data = await this.server.getContractData(
-      contractId,
-      xdr.ScVal.scvLedgerKeyContractInstance(),
+    const data = await this.withTimeout(
+      "getContractData",
+      this.server.getContractData(contractId, xdr.ScVal.scvLedgerKeyContractInstance()),
     );
     const val = data.val;
     if (val.type !== "contractData") {
@@ -107,7 +130,10 @@ export class StellarRpcClient {
     feeStroops?: string;
     timeoutSeconds?: number;
   }): Promise<ResimulationResult> {
-    const sourceAccount = await this.server.getAccount(params.feePayerAddress);
+    const sourceAccount = await this.withTimeout(
+      "getAccount",
+      this.server.getAccount(params.feePayerAddress),
+    );
     const func = xdr.HostFunction.fromXDR(params.hostFunctionXdr, "base64");
     const auth = params.signedAuthEntryXdrs.map((b64) =>
       xdr.SorobanAuthorizationEntry.fromXDR(b64, "base64"),
@@ -126,7 +152,10 @@ export class StellarRpcClient {
       .setTimeout(params.timeoutSeconds ?? 300)
       .build();
 
-    const simulation = await this.server.simulateTransaction(rawTx);
+    const simulation = await this.withTimeout(
+      "simulateTransaction",
+      this.server.simulateTransaction(rawTx),
+    );
     if (!rpc.Api.isSimulationSuccess(simulation)) {
       const errorDetail = "error" in simulation ? simulation.error : "Simulation failed";
       throw new BlockchainSubmissionError(`Transaction re-simulation failed: ${errorDetail}`, {
@@ -147,7 +176,10 @@ export class StellarRpcClient {
    * Performs a single non-blocking Soroban RPC transaction status lookup without polling.
    */
   async getTransactionOutcome(transactionHash: string): Promise<TransactionLookupOutcome> {
-    const transactionResponse = await this.server.getTransaction(transactionHash);
+    const transactionResponse = await this.withTimeout(
+      "getTransaction",
+      this.server.getTransaction(transactionHash),
+    );
     return parseGetTransactionResponse(transactionResponse);
   }
 
@@ -156,7 +188,7 @@ export class StellarRpcClient {
     maxWaitMs = 45_000,
   ): Promise<SubmissionOutcome> {
     const parsed = TransactionBuilder.fromXdr(signedTxXdr, this.networkPassphrase);
-    const sendRes = await this.server.sendTransaction(parsed);
+    const sendRes = await this.withTimeout("sendTransaction", this.server.sendTransaction(parsed));
 
     if (sendRes.status === "ERROR") {
       return {

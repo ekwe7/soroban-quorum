@@ -11,11 +11,16 @@ async function main() {
   const config = loadConfig();
   const logger = pino({ level: config.logLevel });
   const { pool, db } = createDatabase(config.databaseUrl);
-  const rpcClient = new StellarRpcClient(config.sorobanRpcUrl, config.stellarNetworkPassphrase);
+  const rpcClient = new StellarRpcClient(
+    config.sorobanRpcUrl,
+    config.stellarNetworkPassphrase,
+    config.outboundHttpTimeoutMs,
+  );
   const relayerClient = config.relayerUrl
     ? new OpenZeppelinRelayerClient({
         url: config.relayerUrl,
         apiKey: config.relayerApiKey,
+        timeoutMs: config.outboundHttpTimeoutMs,
       })
     : undefined;
 

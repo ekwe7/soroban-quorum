@@ -76,6 +76,7 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
   WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
+  OUTBOUND_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
   WORKER_RUN_ONCE: z
     .enum(["true", "false"])
     .default("false")
@@ -149,6 +150,7 @@ export interface QuorumConfig {
   relayerUrl?: string;
   relayerApiKey?: string;
   workerPollIntervalMs: number;
+  outboundHttpTimeoutMs: number;
   workerRunOnce: boolean;
   operatorApiToken?: string;
   allowUnauthenticatedProxyMode: boolean;
@@ -185,6 +187,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     relayerUrl: raw.RELAYER_URL,
     relayerApiKey: raw.RELAYER_API_KEY,
     workerPollIntervalMs: raw.WORKER_POLL_INTERVAL_MS,
+    outboundHttpTimeoutMs: raw.OUTBOUND_HTTP_TIMEOUT_MS,
     workerRunOnce: raw.WORKER_RUN_ONCE,
     operatorApiToken: raw.OPERATOR_API_TOKEN,
     allowUnauthenticatedProxyMode: raw.ALLOW_UNAUTHENTICATED_PROXY_MODE,
@@ -217,6 +220,7 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     relayerUrl: config.relayerUrl ?? null,
     relayerApiKeyConfigured: Boolean(config.relayerApiKey),
     workerPollIntervalMs: config.workerPollIntervalMs,
+    outboundHttpTimeoutMs: config.outboundHttpTimeoutMs,
     workerRunOnce: config.workerRunOnce,
     operatorAuthConfigured: Boolean(config.operatorApiToken),
     allowUnauthenticatedProxyMode: config.allowUnauthenticatedProxyMode,
