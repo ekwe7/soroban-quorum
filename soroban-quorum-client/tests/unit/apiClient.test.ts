@@ -293,6 +293,79 @@ describe("createApiClient", () => {
       recoveryAction: "RETRY",
     });
   });
+
+  it("wires GET /v1/smart-accounts/:id?inspectWasm=true and global GET /v1/audit with entityId UUID guard", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          id: VALID_ACCOUNT_UUID,
+          networkPassphrase: "Test SDF Network ; September 2015",
+          contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
+          label: "Treasury",
+          currentWasmHash: "a".repeat(64),
+          authDigestScheme: "preimage-v1",
+          schemeOverride: false,
+          createdAt: "2026-12-07T00:00:00.000Z",
+          updatedAt: "2026-12-07T00:00:00.000Z",
+          requestCounts: { open: 1, ready: 0, submitted: 0 },
+          wasmInspection: {
+            liveWasmHash: "b".repeat(64),
+            inferredScheme: null,
+            driftDetected: true,
+            evaluation: {
+              shouldUpdateAccount: true,
+              isInitialWasmBaseline: false,
+              wasmHashChanged: true,
+              knownSchemeChanged: false,
+              upgradedToUnknownWasm: true,
+              overrideRequiresReconfirmation: false,
+              shouldInvalidateOpenRequests: true,
+              invalidationReason: "UNKNOWN_WASM_UPGRADE",
+              nextAuthDigestScheme: "preimage-v1",
+            },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          chainIntegrity: { valid: true },
+          chainValid: true,
+          total: 1,
+          limit: 20,
+          offset: 0,
+          events: [],
+        }),
+      );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    const accountDetail = await client.getSmartAccount(VALID_ACCOUNT_UUID, { inspectWasm: true });
+    expect(accountDetail.requestCounts).toEqual({ open: 1, ready: 0, submitted: 0 });
+    expect(accountDetail.wasmInspection?.driftDetected).toBe(true);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(
+      `http://localhost:3001/v1/smart-accounts/${VALID_ACCOUNT_UUID}?inspectWasm=true`,
+    );
+
+    const auditFeed = await client.listAuditEvents({
+      entityType: "SMART_ACCOUNT",
+      entityId: VALID_ACCOUNT_UUID,
+      limit: 20,
+      offset: 0,
+    });
+    expect(auditFeed.chainValid).toBe(true);
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe(
+      `http://localhost:3001/v1/audit?entityType=SMART_ACCOUNT&entityId=${VALID_ACCOUNT_UUID}&limit=20&offset=0`,
+    );
+
+    await expect(client.listAuditEvents({ entityId: "not-a-uuid" })).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+    });
+  });
 });
 
 describe("OperatorAuthContext", () => {
