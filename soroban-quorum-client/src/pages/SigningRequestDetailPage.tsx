@@ -12,13 +12,16 @@ import { SlideOverDrawer } from "../components/modals/SlideOverDrawer";
 import { useNodeStatus } from "../context/NodeStatusContext";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
 import { useAsyncAction } from "../hooks/useAsyncAction";
+import { useCloneRequestDraft } from "../hooks/useCloneRequestDraft";
 import { useSigningRequest } from "../hooks/useSigningRequest";
 import { createApiClient } from "../services/api";
 import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
   AssembleAuthorizationResponse,
   CreateSigningSessionPayload,
+  ParticipantInputPayload,
   ReasonActionPayload,
+  SigningParticipantDto,
   SigningRequestDetailDto,
   SigningRequestStatus,
   SigningSessionDto,
@@ -74,6 +77,34 @@ const CANCELLABLE_STATUSES: ReadonlySet<SigningRequestStatus> = new Set([
 
 const SESSION_OPENABLE_STATUSES: ReadonlySet<SigningRequestStatus> = new Set(["OPEN", "READY"]);
 
+const CLONABLE_STATUSES: ReadonlySet<SigningRequestStatus> = new Set([
+  "EXPIRED",
+  "FAILED",
+  "CANCELLED",
+  "INVALIDATED",
+]);
+
+function mapParticipantsToDraftPayload(
+  participants: readonly SigningParticipantDto[],
+): ParticipantInputPayload[] {
+  return participants.map((participant) => {
+    const optionalLabel = participant.label ? { label: participant.label } : {};
+    if (participant.signerType === "DELEGATED_G") {
+      return {
+        signerType: "DELEGATED_G",
+        accountAddress: participant.accountAddress ?? "",
+        ...optionalLabel,
+      };
+    }
+    return {
+      signerType: participant.signerType,
+      verifierAddress: participant.verifierAddress ?? "",
+      publicKeyHex: participant.publicKeyHex ?? "",
+      ...optionalLabel,
+    };
+  });
+}
+
 function buildSessionShareUrl(requestId: string, sessionId: string): string {
   const path = `/requests/${requestId}/sessions/${sessionId}`;
   if (typeof window !== "undefined" && window.location?.origin) {
@@ -89,6 +120,7 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
   const navigate = useNavigate();
   const { rpcLatestLedger, isNodeDegraded } = useNodeStatus();
   const { token, actorLabel, onUnauthorized } = useOperatorAuth();
+  const { setDraft } = useCloneRequestDraft();
 
   const tokenRef = useRef(token);
   const actorLabelRef = useRef(actorLabel);
@@ -417,6 +449,24 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
     CANCELLABLE_STATUSES.has(signingRequest.status) && !isCancellingRequest;
 
   const isReadyToExecute = signingRequest.status === "READY";
+  const canCloneRequest = CLONABLE_STATUSES.has(signingRequest.status) || isLedgerExpired;
+
+  function handleCloneRequest() {
+    if (!signingRequest) {
+      return;
+    }
+    setDraft({
+      smartAccountId: signingRequest.smartAccountId,
+      title: signingRequest.title,
+      description: signingRequest.description ?? "",
+      requiredThreshold: signingRequest.requiredThreshold,
+      contextRuleIds: signingRequest.entries[0]?.contextRuleIds ?? [],
+      hostFunctionXdr: signingRequest.hostFunctionXdr,
+      authEntryXdrs: signingRequest.entries.map((entryItem) => entryItem.unsignedEntryXdr),
+      participants: mapParticipantsToDraftPayload(signingRequest.participants),
+    });
+    navigate("/requests/new");
+  }
 
   return (
     <section aria-labelledby="signing-request-detail-heading">
@@ -774,6 +824,16 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
                   disabled={isCancellingRequest}
                 >
                   Cancel Request
+                </button>
+              )}
+
+              {canCloneRequest && (
+                <button
+                  type="button"
+                  className="btn btn-secondary touch-target detail-full-btn"
+                  onClick={handleCloneRequest}
+                >
+                  Clone as New Request
                 </button>
               )}
             </div>
