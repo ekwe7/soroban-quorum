@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useNodeStatus } from "../../context/NodeStatusContext";
+import { OperatorAuthModal } from "../modals/OperatorAuthModal";
 import { LedgerStatusBar } from "./LedgerStatusBar";
 
 interface NavigationItem {
@@ -114,6 +115,8 @@ export function AppShell() {
           <Outlet />
         </main>
       </div>
+
+      <OperatorAuthModal />
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
+import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -15,6 +16,7 @@ export function AppRoutes() {
         <Route path="/" element={<DashboardPage />} />
         <Route path="/accounts" element={<SmartAccountsPage />} />
         <Route path="/accounts/:accountId" element={<SmartAccountDetailPage />} />
+        <Route path="/requests" element={<SigningRequestsPage />} />
         <Route
           path="/accounts"
           element={
