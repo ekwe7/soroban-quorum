@@ -10,6 +10,9 @@ import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
 import { SigningSessionPage } from "./pages/SigningSessionPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { RoutePlaceholder } from "./pages/RoutePlaceholder";
+import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -24,6 +27,66 @@ export function AppRoutes() {
         <Route path="/requests/new" element={<CreateSigningRequestPage />} />
         <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
         <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
+        <Route
+          path="/accounts"
+          element={
+            <RoutePlaceholder
+              routeId="accounts-list"
+              title="Smart Accounts"
+              description="Registered Soroban SmartAccount contracts, WASM hashes, and auth digest schemes."
+            />
+          }
+        />
+        <Route
+          path="/accounts/:accountId"
+          element={
+            <RoutePlaceholder
+              routeId="account-detail"
+              title="Smart Account Detail"
+              description="Contract metadata, digest scheme diagnostics, and associated signing requests."
+            />
+          }
+        />
+        <Route
+          path="/requests"
+          element={
+            <RoutePlaceholder
+              routeId="requests-list"
+              title="Signing Requests"
+              description="Operational queue of multi-party authorization requests across lifecycle states."
+            />
+          }
+        />
+        <Route
+          path="/requests/new"
+          element={
+            <RoutePlaceholder
+              routeId="request-create"
+              title="New Signing Request"
+              description="Proposal builder for freezing authorization entries and assigning signers."
+            />
+          }
+        />
+        <Route
+          path="/requests/:requestId"
+          element={
+            <RoutePlaceholder
+              routeId="request-detail"
+              title="Signing Request Workspace"
+              description="Frozen context summary, authorization entries, and participant signature progress."
+            />
+          }
+        />
+        <Route
+          path="/requests/:requestId/sessions/:sessionId"
+          element={
+            <RoutePlaceholder
+              routeId="signing-session"
+              title="Signing Session"
+              description="Co-signer verification workspace for Ed25519, WebAuthn passkey, and delegated wallet signing."
+            />
+          }
+        />
         <Route
           path="/requests/:requestId/execute"
           element={
