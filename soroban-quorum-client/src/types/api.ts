@@ -59,6 +59,34 @@ export interface SmartAccountDto {
   updatedAt: string;
 }
 
+export interface SmartAccountRequestCountsDto {
+  open: number;
+  ready: number;
+  submitted: number;
+}
+
+export interface SmartAccountWasmInspectionDto {
+  liveWasmHash: string | null;
+  inferredScheme: AuthDigestScheme | null;
+  driftDetected: boolean;
+  evaluation: {
+    shouldUpdateAccount: boolean;
+    isInitialWasmBaseline: boolean;
+    wasmHashChanged: boolean;
+    knownSchemeChanged: boolean;
+    upgradedToUnknownWasm: boolean;
+    overrideRequiresReconfirmation: boolean;
+    shouldInvalidateOpenRequests: boolean;
+    invalidationReason: string | null;
+    nextAuthDigestScheme: AuthDigestScheme;
+  };
+}
+
+export interface SmartAccountDetailDto extends SmartAccountDto {
+  requestCounts: SmartAccountRequestCountsDto;
+  wasmInspection?: SmartAccountWasmInspectionDto;
+}
+
 export interface SigningRequestSummaryDto {
   id: string;
   smartAccountId: string;
@@ -167,6 +195,15 @@ export interface AuditEventDto {
 
 export interface AuditTrailResponse {
   signingRequestId: string;
+  chainIntegrity: AuditChainIntegrity;
+  chainValid: boolean;
+  total: number;
+  limit: number;
+  offset: number;
+  events: AuditEventDto[];
+}
+
+export interface GlobalAuditFeedResponse {
   chainIntegrity: AuditChainIntegrity;
   chainValid: boolean;
   total: number;
@@ -336,6 +373,19 @@ export interface ListSigningRequestsQuery {
 }
 
 export interface AuditTrailQuery {
+  limit?: number;
+  offset?: number;
+}
+
+export interface GetSmartAccountQuery {
+  inspectWasm?: boolean;
+}
+
+export interface GlobalAuditFeedQuery {
+  entityType?: AuditEntityType;
+  entityId?: string;
+  eventType?: string;
+  actor?: string;
   limit?: number;
   offset?: number;
 }

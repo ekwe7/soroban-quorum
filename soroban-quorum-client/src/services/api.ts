@@ -5,6 +5,9 @@ import type {
   AuditTrailResponse,
   CreateSigningRequestPayload,
   CreateSigningSessionPayload,
+  GetSmartAccountQuery,
+  GlobalAuditFeedQuery,
+  GlobalAuditFeedResponse,
   HealthResponse,
   ListSigningRequestsQuery,
   ListSmartAccountsQuery,
@@ -18,6 +21,7 @@ import type {
   ResimulateTransactionResponse,
   SigningRequestDetailDto,
   SigningSessionDto,
+  SmartAccountDetailDto,
   SmartAccountDto,
   SubmitSignaturePayload,
   SubmitTransactionPayload,
@@ -59,7 +63,9 @@ function assertValidUuid(candidate: string, parameterName: string): void {
   }
 }
 
-function buildQueryString(queryParameters: Record<string, string | number | undefined>): string {
+function buildQueryString(
+  queryParameters: Record<string, string | number | boolean | undefined>,
+): string {
   const searchParams = new URLSearchParams();
   for (const [parameterKey, parameterValue] of Object.entries(queryParameters)) {
     if (parameterValue !== undefined && String(parameterValue).length > 0) {
@@ -86,6 +92,8 @@ function inferErrorCodeFromStatus(httpStatus: number): string {
       return "EXPIRED_AUTHORIZATION";
     case 422:
       return "AUTHORIZATION_INTEGRITY_ERROR";
+    case 429:
+      return "RATE_LIMIT_EXCEEDED";
     case 502:
       return "BAD_GATEWAY";
     case 503:
@@ -237,9 +245,14 @@ export function createApiClient(config: ApiClientConfig = {}) {
       return executeRequest<PaginatedSmartAccountsResponse>(`/v1/smart-accounts${queryString}`);
     },
 
-    getSmartAccount: async (smartAccountId: string) => {
+    getSmartAccount: async (smartAccountId: string, query: GetSmartAccountQuery = {}) => {
       assertValidUuid(smartAccountId, "smartAccountId");
-      return executeRequest<SmartAccountDto>(`/v1/smart-accounts/${smartAccountId}`);
+      const queryString = buildQueryString({
+        inspectWasm: query.inspectWasm,
+      });
+      return executeRequest<SmartAccountDetailDto>(
+        `/v1/smart-accounts/${smartAccountId}${queryString}`,
+      );
     },
 
     registerSmartAccount: (payload: RegisterSmartAccountPayload) =>
@@ -390,6 +403,21 @@ export function createApiClient(config: ApiClientConfig = {}) {
       return executeRequest<AuditTrailResponse>(
         `/v1/signing-requests/${signingRequestId}/audit${queryString}`,
       );
+    },
+
+    listAuditEvents: async (query: GlobalAuditFeedQuery = {}) => {
+      if (query.entityId !== undefined) {
+        assertValidUuid(query.entityId, "entityId");
+      }
+      const queryString = buildQueryString({
+        entityType: query.entityType,
+        entityId: query.entityId,
+        eventType: query.eventType,
+        actor: query.actor,
+        limit: query.limit,
+        offset: query.offset,
+      });
+      return executeRequest<GlobalAuditFeedResponse>(`/v1/audit${queryString}`);
     },
   };
 }
