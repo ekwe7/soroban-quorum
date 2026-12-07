@@ -187,12 +187,8 @@ export function App() {
   const hasRouterContext = useInRouterContext();
 
   if (hasRouterContext) {
-    return <AppRoutes />;
+    return applicationTree;
   }
 
-  return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
-  );
+  return <BrowserRouter>{applicationTree}</BrowserRouter>;
 }
