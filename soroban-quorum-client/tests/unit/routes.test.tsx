@@ -21,12 +21,12 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
   { initialPath: "/requests/new", expectedHeading: "New Signing Request" },
   {
     initialPath: "/requests/req-456",
-    expectedHeading: "Signing Request Workspace",
+    expectedHeading: "Invalid Signing Request ID",
     expectedParamValue: "req-456",
   },
   {
     initialPath: "/requests/req-456/sessions/sess-789",
-    expectedHeading: "Signing Session",
+    expectedHeading: "Invalid Signing Session ID",
     expectedParamValue: "sess-789",
   },
   {
