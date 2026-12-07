@@ -9,6 +9,7 @@ import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RequestExecutePage } from "./pages/RequestExecutePage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
+import { SettingsPage } from "./pages/SettingsPage";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
 import { SigningSessionPage } from "./pages/SigningSessionPage";
@@ -28,16 +29,7 @@ export function AppRoutes() {
         <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route path="/requests/:requestId/execute" element={<RequestExecutePage />} />
         <Route path="/requests/:requestId/audit" element={<AuditTrailPage />} />
-        <Route
-          path="/settings"
-          element={
-            <RoutePlaceholder
-              routeId="settings"
-              title="Settings & Network"
-              description="Read-only node readiness, network passphrase, and API endpoint diagnostics."
-            />
-          }
-        />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route
           path="/error"
           element={

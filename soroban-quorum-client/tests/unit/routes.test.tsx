@@ -60,6 +60,22 @@ describe("App route resolution", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (requestUrl.includes("/v1/config")) {
+        return new Response(
+          JSON.stringify({
+            networkPassphrase: "Test SDF Network ; September 2015",
+            sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+            webauthnRpId: "localhost",
+            authExpirationMinBufferLedgers: 120,
+            relayerConfigured: false,
+            authRequired: false,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
       return new Response(
         JSON.stringify({ status: "ready", database: "ok", rpcLatestLedger: 123456 }),
         {
