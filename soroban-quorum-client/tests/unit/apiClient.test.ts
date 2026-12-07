@@ -1,0 +1,329 @@
+import { act, renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { OperatorAuthProvider, useOperatorAuth } from "../../src/context/OperatorAuthContext";
+import { createApiClient } from "../../src/services/api";
+import { ApiClientError, normalizeApiError } from "../../src/services/apiErrors";
+
+const VALID_REQUEST_UUID = "550e8400-e29b-41d4-a716-446655440000";
+const VALID_ACCOUNT_UUID = "660e8400-e29b-41d4-a716-446655440001";
+const VALID_SESSION_UUID = "770e8400-e29b-41d4-a716-446655440002";
+const VALID_CONTRACT_ID = `C${"A".repeat(55)}`;
+const VALID_FEE_PAYER = `G${"B".repeat(55)}`;
+const VALID_HEX_64 = "a".repeat(64);
+const VALID_ED25519_SIG_HEX = "b".repeat(128);
+
+function createJsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+describe("createApiClient", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("calls all 14 backend endpoints with expected paths and methods", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => createJsonResponse({}));
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001/",
+      fetchImplementation: fetchMock,
+    });
+
+    await client.getHealth();
+    await client.getReady();
+    await client.listSmartAccounts({ limit: 20, offset: 0, search: "treasury" });
+    await client.getSmartAccount(VALID_ACCOUNT_UUID);
+    await client.registerSmartAccount({
+      contractId: VALID_CONTRACT_ID,
+      label: "Treasury Vault",
+    });
+    await client.listSigningRequests({ status: "OPEN", smartAccountId: VALID_ACCOUNT_UUID });
+    await client.getSigningRequest(VALID_REQUEST_UUID);
+    await client.createSigningRequest({
+      smartAccountId: VALID_ACCOUNT_UUID,
+      title: "Transfer USDC",
+      requiredThreshold: 2,
+      contextRuleIds: [0],
+      simulatedTransactionXdr: "AAAA",
+      participants: [
+        {
+          signerType: "DELEGATED_G",
+          accountAddress: VALID_FEE_PAYER,
+        },
+      ],
+    });
+    await client.createSigningSession(VALID_REQUEST_UUID, { createdBy: "alice" });
+    await client.submitSignature(VALID_REQUEST_UUID, {
+      signerType: "ED25519_EXTERNAL",
+      expectedFrozenContextHash: VALID_HEX_64,
+      verifierAddress: VALID_CONTRACT_ID,
+      publicKeyHex: VALID_HEX_64,
+      signatureHex: VALID_ED25519_SIG_HEX,
+    });
+    await client.assembleAuthorization(VALID_REQUEST_UUID, VALID_SESSION_UUID);
+    await client.resimulateTransaction(VALID_REQUEST_UUID, {
+      feePayerAddress: VALID_FEE_PAYER,
+    });
+    await client.submitTransaction(VALID_REQUEST_UUID, {
+      channel: "RPC",
+      signedTransactionXdr: "AAAA",
+    });
+    await client.getAuditTrail(VALID_REQUEST_UUID, { limit: 50, offset: 0 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(14);
+
+    const recordedCalls = fetchMock.mock.calls.map(([requestUrl, requestInit]) => ({
+      url: String(requestUrl),
+      method: requestInit?.method ?? "GET",
+    }));
+
+    expect(recordedCalls).toEqual([
+      { url: "http://localhost:3001/health", method: "GET" },
+      { url: "http://localhost:3001/ready", method: "GET" },
+      {
+        url: "http://localhost:3001/v1/smart-accounts?limit=20&offset=0&search=treasury",
+        method: "GET",
+      },
+      { url: `http://localhost:3001/v1/smart-accounts/${VALID_ACCOUNT_UUID}`, method: "GET" },
+      { url: "http://localhost:3001/v1/smart-accounts", method: "POST" },
+      {
+        url: `http://localhost:3001/v1/signing-requests?status=OPEN&smartAccountId=${VALID_ACCOUNT_UUID}`,
+        method: "GET",
+      },
+      { url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}`, method: "GET" },
+      { url: "http://localhost:3001/v1/signing-requests", method: "POST" },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/sessions`,
+        method: "POST",
+      },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/signatures`,
+        method: "POST",
+      },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/assemble`,
+        method: "POST",
+      },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/resimulate`,
+        method: "POST",
+      },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/submit`,
+        method: "POST",
+      },
+      {
+        url: `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/audit?limit=50&offset=0`,
+        method: "GET",
+      },
+    ]);
+  });
+
+  it("attaches Authorization Bearer and x-quorum-actor headers only when credentials exist", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => createJsonResponse({ status: "ok" }));
+    let currentCredentials: { token: string | null; actorLabel?: string } = {
+      token: null,
+      actorLabel: "",
+    };
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+      getCredentials: () => currentCredentials,
+    });
+
+    await client.getHealth();
+    const unauthenticatedHeaders = fetchMock.mock.calls[0]?.[1]?.headers as Record<string, string>;
+    expect(unauthenticatedHeaders["Authorization"]).toBeUndefined();
+    expect(unauthenticatedHeaders["x-quorum-actor"]).toBeUndefined();
+
+    currentCredentials = { token: "secret-operator-token", actorLabel: "alice@treasury" };
+    await client.getHealth();
+    const authenticatedHeaders = fetchMock.mock.calls[1]?.[1]?.headers as Record<string, string>;
+    expect(authenticatedHeaders["Authorization"]).toBe("Bearer secret-operator-token");
+    expect(authenticatedHeaders["x-quorum-actor"]).toBe("alice@treasury");
+  });
+
+  it("fails fast client-side on non-UUID route IDs without calling fetch", async () => {
+    const fetchMock = vi.fn<typeof fetch>();
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    await expect(client.getSmartAccount("not-a-uuid")).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+    });
+    await expect(client.getSigningRequest("bad-id")).rejects.toBeInstanceOf(ApiClientError);
+    await expect(client.getAuditTrail("bad-id")).rejects.toMatchObject({ status: 400 });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("applies a 60s timeout for /submit without aborting at 45s", async () => {
+    vi.useFakeTimers();
+
+    const fetchMock = vi.fn<typeof fetch>((_url, init) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          const abortError = new Error("The operation was aborted.");
+          abortError.name = "AbortError";
+          reject(abortError);
+        });
+      });
+    });
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    const submitPromise = client.submitTransaction(VALID_REQUEST_UUID, {
+      channel: "RELAYER",
+    });
+
+    let settledEarly = false;
+    void submitPromise.catch(() => {
+      settledEarly = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(settledEarly).toBe(false);
+
+    const rejectionExpectation = expect(submitPromise).rejects.toMatchObject({
+      status: 0,
+      code: "TIMEOUT",
+      isTimeout: true,
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await rejectionExpectation;
+  });
+
+  it("maps HTML 502 gateway errors without throwing SyntaxError", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response("<html><body>502 Bad Gateway</body></html>", {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    try {
+      await client.getReady();
+      expect.unreachable("Expected ApiClientError");
+    } catch (caughtError) {
+      expect(caughtError).toBeInstanceOf(ApiClientError);
+      expect(caughtError).toMatchObject({
+        status: 502,
+        code: "BAD_GATEWAY",
+      });
+      expect(normalizeApiError(caughtError).recoveryAction).toBe("RETRY");
+    }
+  });
+
+  it("parses 401/409/410/422 API errors, triggers onUnauthorized on 401, and normalizes recovery actions", async () => {
+    const onUnauthorized = vi.fn();
+    const errorResponses = [
+      {
+        status: 401,
+        code: "UNAUTHORIZED",
+        message: "Bearer token required",
+        action: "AUTH_PROMPT",
+      },
+      {
+        status: 409,
+        code: "CONFLICT",
+        message: "Submission already in progress",
+        action: "RELOAD",
+      },
+      { status: 410, code: "EXPIRED_AUTHORIZATION", message: "Expired", action: "CLONE_EXPIRED" },
+      {
+        status: 422,
+        code: "AUTHORIZATION_INTEGRITY_ERROR",
+        message: "Frozen context mismatch",
+        action: "CHECK_AUDIT",
+      },
+    ] as const;
+
+    for (const scenario of errorResponses) {
+      const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+        createJsonResponse(
+          {
+            error: {
+              code: scenario.code,
+              message: scenario.message,
+              details: { reason: "test" },
+            },
+          },
+          scenario.status,
+        ),
+      );
+      const client = createApiClient({
+        baseUrl: "http://localhost:3001",
+        fetchImplementation: fetchMock,
+        onUnauthorized,
+      });
+
+      try {
+        await client.getSigningRequest(VALID_REQUEST_UUID);
+        expect.unreachable(`Expected status ${scenario.status} error`);
+      } catch (caughtError) {
+        expect(caughtError).toBeInstanceOf(ApiClientError);
+        const normalized = normalizeApiError(caughtError);
+        expect(normalized.status).toBe(scenario.status);
+        expect(normalized.code).toBe(scenario.code);
+        expect(normalized.recoveryAction).toBe(scenario.action);
+      }
+    }
+
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(normalizeApiError(new TypeError("Failed to fetch"))).toMatchObject({
+      code: "NETWORK_ERROR",
+      isNetworkError: true,
+      recoveryAction: "RETRY",
+    });
+  });
+});
+
+describe("OperatorAuthContext", () => {
+  it("keeps credentials strictly in memory without touching localStorage or sessionStorage", () => {
+    const localStorageSetSpy = vi.spyOn(Storage.prototype, "setItem");
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(OperatorAuthProvider, null, children);
+
+    const { result } = renderHook(() => useOperatorAuth(), { wrapper });
+
+    expect(result.current.token).toBeNull();
+    expect(result.current.isAuthenticated).toBe(false);
+
+    act(() => {
+      result.current.onUnauthorized();
+    });
+    expect(result.current.isAuthModalOpen).toBe(true);
+
+    act(() => {
+      result.current.setCredentials("in-memory-token", "ops-lead");
+    });
+    expect(result.current.token).toBe("in-memory-token");
+    expect(result.current.actorLabel).toBe("ops-lead");
+    expect(result.current.isAuthenticated).toBe(true);
+    expect(result.current.isAuthModalOpen).toBe(false);
+
+    act(() => {
+      result.current.clearCredentials();
+    });
+    expect(result.current.token).toBeNull();
+    expect(result.current.actorLabel).toBe("operator");
+    expect(localStorageSetSpy).not.toHaveBeenCalled();
+  });
+});
