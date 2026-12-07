@@ -9,9 +9,6 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
-import { DashboardPage } from "./pages/DashboardPage";
-import { RoutePlaceholder } from "./pages/RoutePlaceholder";
-import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
