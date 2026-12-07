@@ -3,9 +3,13 @@ import { AppShell } from "./components/layout/AppShell";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
+import { CloneRequestDraftProvider } from "./hooks/useCloneRequestDraft";
+import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
+import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
+import { SigningSessionPage } from "./pages/SigningSessionPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -17,6 +21,9 @@ export function AppRoutes() {
         <Route path="/accounts" element={<SmartAccountsPage />} />
         <Route path="/accounts/:accountId" element={<SmartAccountDetailPage />} />
         <Route path="/requests" element={<SigningRequestsPage />} />
+        <Route path="/requests/new" element={<CreateSigningRequestPage />} />
+        <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
+        <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route
           path="/accounts"
           element={
@@ -143,7 +150,9 @@ export function App() {
     <ErrorBoundary>
       <OperatorAuthProvider>
         <NodeStatusProvider>
-          <AppRoutes />
+          <CloneRequestDraftProvider>
+            <AppRoutes />
+          </CloneRequestDraftProvider>
         </NodeStatusProvider>
       </OperatorAuthProvider>
     </ErrorBoundary>
