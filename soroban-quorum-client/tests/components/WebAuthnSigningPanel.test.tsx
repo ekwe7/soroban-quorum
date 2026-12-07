@@ -119,8 +119,10 @@ describe("WebAuthnSigningPanel", () => {
     expect(getOptions.publicKey?.rpId).toBe("quorum.example.com");
     expect(getOptions.publicKey?.allowCredentials).toHaveLength(1);
     const challengeBytes = new Uint8Array(getOptions.publicKey?.challenge as ArrayBuffer);
-    expect(challengeBytes[0]).toBe(0xaa);
     expect(challengeBytes).toHaveLength(32);
+    // preimage-v1 must use authDigestHex (0xbb), never signaturePayloadHex (0xaa)
+    expect(Array.from(challengeBytes)).toEqual(new Array(32).fill(0xbb));
+    expect(challengeBytes[0]).not.toBe(0xaa);
 
     await waitFor(() => {
       expect(props.submitSignature).toHaveBeenCalledWith(VALID_REQUEST_UUID, {
@@ -241,5 +243,60 @@ describe("WebAuthnSigningPanel", () => {
     renderPanel({ isSigningDisabled: true });
 
     expect(screen.getByRole("button", { name: /Sign with Passkey/i })).toBeDisabled();
+  });
+
+  it("uses authDigestHex for legacy-concat and produces backend-compatible base64url challenge bytes", async () => {
+    const user = userEvent.setup();
+    const distinctEntry: AuthorizationEntryDto = {
+      ...DEFAULT_ENTRY,
+      signaturePayloadHex: "11".repeat(32),
+      authDigestHex: "22".repeat(32),
+    };
+    const credentialsGetMock = vi.fn().mockResolvedValue(buildMockAssertionCredential());
+    mockCredentialsGet(credentialsGetMock);
+
+    renderPanel({
+      authDigestScheme: "legacy-concat",
+      entries: [distinctEntry],
+    });
+
+    expect(screen.getByText(/WebAuthn Challenge \(authDigestHex\)/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+
+    await waitFor(() => {
+      expect(credentialsGetMock).toHaveBeenCalledOnce();
+    });
+
+    const getOptions = credentialsGetMock.mock.calls[0]?.[0] as CredentialRequestOptions;
+    const challengeBytes = new Uint8Array(getOptions.publicKey?.challenge as ArrayBuffer);
+    expect(Array.from(challengeBytes)).toEqual(new Array(32).fill(0x22));
+
+    // Verify base64url encoding of the browser challenge matches backend toBase64Url(authDigest)
+    const toBase64Url = (bytes: Uint8Array) =>
+      btoa(String.fromCharCode(...bytes))
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/g, "");
+    const expectedAuthDigestBytes = new Uint8Array(32).fill(0x22);
+    expect(toBase64Url(challengeBytes)).toBe(toBase64Url(expectedAuthDigestBytes));
+  });
+
+  it("rejects missing or malformed authDigestHex safely without invoking navigator.credentials.get", async () => {
+    const user = userEvent.setup();
+    const credentialsGetMock = vi.fn();
+    mockCredentialsGet(credentialsGetMock);
+
+    const props = renderPanel({
+      entries: [{ ...DEFAULT_ENTRY, authDigestHex: "not-a-valid-hex-digest" }],
+    });
+
+    await user.click(screen.getByRole("button", { name: /Sign with Passkey/i }));
+
+    expect(
+      await screen.findByText(/missing a valid 32-byte authDigestHex challenge/i),
+    ).toBeInTheDocument();
+    expect(credentialsGetMock).not.toHaveBeenCalled();
+    expect(props.submitSignature).not.toHaveBeenCalled();
   });
 });

@@ -29,6 +29,12 @@ export interface WebAuthnSigningPanelProps {
   onUnauthorized: () => void;
 }
 
+const HEX_32_BYTES_REGEX = /^[0-9a-f]{64}$/i;
+
+function isValidHexDigest32(hexValue: string | null | undefined): hexValue is string {
+  return typeof hexValue === "string" && HEX_32_BYTES_REGEX.test(hexValue.trim());
+}
+
 function decodeHexToBytes(hexString: string): Uint8Array<ArrayBuffer> {
   const normalizedHex = hexString.trim().replace(/^0x/i, "");
   const byteCount = Math.floor(normalizedHex.length / 2);
@@ -86,7 +92,7 @@ export function WebAuthnSigningPanel({
   signingRequestId,
   sessionId,
   frozenContextHash,
-  authDigestScheme,
+  authDigestScheme: _authDigestScheme,
   webauthnRpId,
   participants,
   entries,
@@ -160,11 +166,16 @@ export function WebAuthnSigningPanel({
       setErrorMessage(null);
       setSuccessMessage(null);
 
-      const challengeHex =
-        authDigestScheme === "legacy-concat"
-          ? selectedEntry.authDigestHex
-          : selectedEntry.signaturePayloadHex;
-      const challengeBytes = decodeHexToBytes(challengeHex);
+      // Backend verifyWebAuthnSignature always verifies clientDataJSON.challenge against authDigestHex
+      // for both preimage-v1 and legacy-concat authorization schemes.
+      if (!isValidHexDigest32(selectedEntry.authDigestHex)) {
+        setErrorMessage(
+          "Selected authorization entry is missing a valid 32-byte authDigestHex challenge.",
+        );
+        return;
+      }
+
+      const challengeBytes = decodeHexToBytes(selectedEntry.authDigestHex);
 
       const allowCredentials: PublicKeyCredentialDescriptor[] | undefined =
         selectedParticipant.credentialIdBase64Url
@@ -281,7 +292,6 @@ export function WebAuthnSigningPanel({
         setErrorMessage(normalizedError.userMessage);
       }
     }, [
-      authDigestScheme,
       frozenContextHash,
       onRefreshRequest,
       onSignatureSubmitted,
@@ -310,12 +320,7 @@ export function WebAuthnSigningPanel({
     );
   }
 
-  const isLegacyDigestScheme = authDigestScheme === "legacy-concat";
-  const activeChallengeHex = selectedEntry
-    ? isLegacyDigestScheme
-      ? selectedEntry.authDigestHex
-      : selectedEntry.signaturePayloadHex
-    : "";
+  const activeChallengeHex = selectedEntry?.authDigestHex ?? "";
 
   return (
     <div className="webauthn-panel">
@@ -420,10 +425,7 @@ export function WebAuthnSigningPanel({
 
           {selectedEntry && (
             <div className="webauthn-context-row">
-              <dt className="text-meta">
-                WebAuthn Challenge ({isLegacyDigestScheme ? "authDigestHex" : "signaturePayloadHex"}
-                )
-              </dt>
+              <dt className="text-meta">WebAuthn Challenge (authDigestHex)</dt>
               <dd>
                 <CopyableIdentifier value={activeChallengeHex} kind="hash" truncate />
               </dd>
