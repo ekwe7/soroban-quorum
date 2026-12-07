@@ -9,6 +9,7 @@ import {
   type QuorumDb,
 } from "../database/index.js";
 import type { StellarRpcClient, TransactionLookupOutcome } from "../integrations/stellar/index.js";
+import type { OpenZeppelinRelayerClient } from "../integrations/openzeppelin/index.js";
 import type { AuthDigestScheme } from "../shared/types.js";
 
 export interface WorkerTickResult {
@@ -178,6 +179,7 @@ function resolveAttemptTransition(params: {
 async function reconcileSubmittedRequests(params: {
   db: QuorumDb;
   rpcClient: StellarRpcClient;
+  relayerClient?: OpenZeppelinRelayerClient;
   latestLedger: number;
   logger?: pino.Logger;
 }): Promise<{
@@ -210,14 +212,41 @@ async function reconcileSubmittedRequests(params: {
     }
 
     let lookupOutcome: TransactionLookupOutcome;
+    let resolvedTxHash = trimmedTxHash;
     try {
-      lookupOutcome = await params.rpcClient.getTransactionOutcome(trimmedTxHash);
+      if (latestAttempt.submissionChannel === "RELAYER" && params.relayerClient) {
+        const relayerStatus = await params.relayerClient.getTransactionStatus(trimmedTxHash);
+        const relayerResolvedHash = relayerStatus.txHash?.trim();
+        if (relayerResolvedHash) {
+          resolvedTxHash = relayerResolvedHash;
+        }
+        if (relayerStatus.status === "CONFIRMED") {
+          lookupOutcome = {
+            status: "SUCCESS",
+            ledgerNumber: relayerStatus.ledgerNumber ?? null,
+          };
+        } else if (relayerStatus.status === "FAILED") {
+          lookupOutcome = {
+            status: "FAILED",
+            ledgerNumber: relayerStatus.ledgerNumber ?? null,
+            errorMessage: relayerStatus.errorMessage ?? "Relayer transaction FAILED",
+          };
+        } else {
+          lookupOutcome = {
+            status: "NOT_FOUND",
+            ledgerNumber: relayerStatus.ledgerNumber ?? null,
+          };
+        }
+      } else {
+        lookupOutcome = await params.rpcClient.getTransactionOutcome(trimmedTxHash);
+      }
     } catch (lookupError) {
       params.logger?.warn(
         {
           signingRequestId: submittedRequest.id,
           attemptId: latestAttempt.id,
           txHash: trimmedTxHash,
+          submissionChannel: latestAttempt.submissionChannel,
           error: lookupError instanceof Error ? lookupError.message : String(lookupError),
         },
         "Failed to poll submitted transaction outcome",
@@ -227,7 +256,7 @@ async function reconcileSubmittedRequests(params: {
 
     const resolvedTransition = resolveAttemptTransition({
       lookupOutcome,
-      transactionHash: trimmedTxHash,
+      transactionHash: resolvedTxHash,
       latestLedger: params.latestLedger,
       minExpirationLedger: submittedRequest.minExpirationLedger,
     });
@@ -251,6 +280,7 @@ async function reconcileSubmittedRequests(params: {
       await databaseTransaction
         .update(transactionAttempts)
         .set({
+          txHash: resolvedTxHash,
           status: resolvedTransition.attemptStatus,
           ledgerNumber: resolvedTransition.ledgerNumber,
           errorMessage: resolvedTransition.errorMessage,
@@ -308,7 +338,7 @@ async function reconcileSubmittedRequests(params: {
         actor: "worker",
         payload: {
           attemptId: latestAttempt.id,
-          txHash: trimmedTxHash,
+          txHash: resolvedTxHash,
           submissionChannel: latestAttempt.submissionChannel,
           previousAttemptStatus: latestAttempt.status,
           ledgerNumber: resolvedTransition.ledgerNumber,
@@ -335,6 +365,7 @@ async function reconcileSubmittedRequests(params: {
 export async function runWorkerTick(deps: {
   db: QuorumDb;
   rpcClient: StellarRpcClient;
+  relayerClient?: OpenZeppelinRelayerClient;
   logger?: pino.Logger;
 }): Promise<WorkerTickResult> {
   const latestLedger = await deps.rpcClient.getLatestLedgerSequence();
@@ -486,6 +517,7 @@ export async function runWorkerTick(deps: {
     await reconcileSubmittedRequests({
       db: deps.db,
       rpcClient: deps.rpcClient,
+      relayerClient: deps.relayerClient,
       latestLedger,
       logger: deps.logger,
     });
