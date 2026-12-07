@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../../src/App";
 
 interface RouteExpectation {
@@ -45,9 +45,22 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
 ];
 
 describe("App route resolution", () => {
+  beforeEach(() => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ status: "ready", database: "ok", rpcLatestLedger: 123456 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it.each(ROUTE_CASES)(
     "resolves $initialPath to $expectedHeading",
-    ({ initialPath, expectedHeading, expectedParamValue }) => {
+    async ({ initialPath, expectedHeading, expectedParamValue }) => {
       render(
         <MemoryRouter initialEntries={[initialPath]}>
           <App />
@@ -59,6 +72,10 @@ describe("App route resolution", () => {
       if (expectedParamValue) {
         expect(screen.getByText(expectedParamValue)).toBeInTheDocument();
       }
+
+      await waitFor(() => {
+        expect(screen.getByText("Ready • Ledger #123456")).toBeInTheDocument();
+      });
     },
   );
 });

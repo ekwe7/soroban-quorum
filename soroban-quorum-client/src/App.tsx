@@ -1,5 +1,8 @@
 import { BrowserRouter, Route, Routes, useInRouterContext } from "react-router-dom";
-import { AppShell } from "./components/AppShell";
+import { AppShell } from "./components/layout/AppShell";
+import { ErrorBoundary } from "./components/layout/ErrorBoundary";
+import { NodeStatusProvider } from "./context/NodeStatusContext";
+import { OperatorAuthProvider } from "./context/OperatorAuthContext";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 
 export function AppRoutes() {
@@ -138,13 +141,19 @@ export function AppRoutes() {
 export function App() {
   const hasRouterContext = useInRouterContext();
 
+  const applicationTree = (
+    <ErrorBoundary>
+      <OperatorAuthProvider>
+        <NodeStatusProvider>
+          <AppRoutes />
+        </NodeStatusProvider>
+      </OperatorAuthProvider>
+    </ErrorBoundary>
+  );
+
   if (hasRouterContext) {
-    return <AppRoutes />;
+    return applicationTree;
   }
 
-  return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
-  );
+  return <BrowserRouter>{applicationTree}</BrowserRouter>;
 }
