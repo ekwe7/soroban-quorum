@@ -509,4 +509,71 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       clearTimeoutSpy.mockRestore();
     }
   });
+
+  it("enforces bodyLimitBytes (413), security response headers, and per-IP rate limiting (429) while exempting health probes", async () => {
+    const config = loadConfig({
+      NODE_ENV: "test",
+      DATABASE_URL: "postgresql://quorum:secret@localhost:5437/soroban_quorum",
+      BODY_LIMIT_BYTES: "1024",
+      RATE_LIMIT_MAX: "2",
+      RATE_LIMIT_WINDOW_MS: "60000",
+    });
+    expect(config.bodyLimitBytes).toBe(1024);
+    expect(config.rateLimitMax).toBe(2);
+    expect(config.rateLimitWindowMs).toBe(60_000);
+
+    const app = await buildApp({
+      config,
+      db: {} as QuorumDb,
+      rpcClient: {} as StellarRpcClient,
+    });
+
+    try {
+      // 1. Security headers on /v1/* and /health
+      const firstV1Res = await app.inject({ method: "GET", url: "/v1/config" });
+      expect(firstV1Res.statusCode).toBe(200);
+      expect(firstV1Res.headers["x-content-type-options"]).toBe("nosniff");
+      expect(firstV1Res.headers["x-frame-options"]).toBe("DENY");
+      expect(firstV1Res.headers["referrer-policy"]).toBe("no-referrer");
+      expect(firstV1Res.headers["cache-control"]).toBe("no-store");
+      expect(firstV1Res.headers["x-ratelimit-limit"]).toBe("2");
+      expect(firstV1Res.headers["x-ratelimit-remaining"]).toBe("1");
+
+      const secondV1Res = await app.inject({ method: "GET", url: "/v1/config" });
+      expect(secondV1Res.statusCode).toBe(200);
+      expect(secondV1Res.headers["x-ratelimit-remaining"]).toBe("0");
+
+      // 2. Third /v1/* request exceeds rateLimitMax -> 429 RATE_LIMIT_EXCEEDED + Retry-After
+      const throttledRes = await app.inject({ method: "GET", url: "/v1/config" });
+      expect(throttledRes.statusCode).toBe(429);
+      expect(throttledRes.headers["retry-after"]).toBeDefined();
+      expect(throttledRes.json().error.code).toBe("RATE_LIMIT_EXCEEDED");
+
+      // 3. /health remains unthrottled and carries security headers without Cache-Control: no-store
+      const healthRes = await app.inject({ method: "GET", url: "/health" });
+      expect(healthRes.statusCode).toBe(200);
+      expect(healthRes.headers["x-content-type-options"]).toBe("nosniff");
+      expect(healthRes.headers["x-frame-options"]).toBe("DENY");
+      expect(healthRes.headers["cache-control"]).toBeUndefined();
+
+      // 4. Oversized request payload exceeding bodyLimitBytes (1024) -> 413
+      const disabledRateLimitApp = await buildApp({
+        config: { ...config, rateLimitMax: 0 },
+        db: {} as QuorumDb,
+        rpcClient: {} as StellarRpcClient,
+      });
+      try {
+        const oversizedRes = await disabledRateLimitApp.inject({
+          method: "POST",
+          url: "/v1/signing-requests/00000000-0000-0000-0000-000000000000/signatures",
+          payload: { oversized: "x".repeat(2048) },
+        });
+        expect(oversizedRes.statusCode).toBe(413);
+      } finally {
+        await disabledRateLimitApp.close();
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });
