@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
+import { DelegatedSigningPanel } from "../components/domain/DelegatedSigningPanel";
 import { Ed25519SigningPanel } from "../components/domain/Ed25519SigningPanel";
 import { FrozenContextCard } from "../components/domain/FrozenContextCard";
 import { MutationWarningBanner } from "../components/domain/MutationWarningBanner";
@@ -373,12 +374,18 @@ export function SigningSessionPage({ client }: SigningSessionPageProps) {
             )}
 
             {selectedAdapterTab === "delegated" && (
-              <div className="session-placeholder-panel" role="tabpanel">
-                <p className="text-body">
-                  Delegated Stellar Account signing (<code className="text-mono-code">DELEGATED_G</code>)
-                  is scheduled for Day 5.
-                </p>
-              </div>
+              <DelegatedSigningPanel
+                signingRequestId={signingRequest.id}
+                sessionId={activeSession.id}
+                frozenContextHash={signingRequest.frozenContextHash}
+                participants={signingRequest.participants}
+                entries={signingRequest.entries}
+                isSigningDisabled={isSigningDisabled}
+                submitSignature={resolvedClient.submitSignature}
+                onSignatureSubmitted={setSigningRequest}
+                onRefreshRequest={refresh}
+                onUnauthorized={onUnauthorized}
+              />
             )}
           </section>
 
