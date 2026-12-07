@@ -51,13 +51,10 @@ export function createSigningRequestRoutes(
       return service.listSigningRequests(parsedQuery.data);
     });
 
-    fastifyInstance.get<{ Params: { id: string } }>(
-      "/v1/signing-requests/:id",
-      async (request) => {
-        const signingRequestId = parseUuidRouteParam(request.params);
-        return service.getSigningRequest(signingRequestId);
-      },
-    );
+    fastifyInstance.get<{ Params: { id: string } }>("/v1/signing-requests/:id", async (request) => {
+      const signingRequestId = parseUuidRouteParam(request.params);
+      return service.getSigningRequest(signingRequestId);
+    });
 
     fastifyInstance.post<{ Params: { id: string } }>(
       "/v1/signing-requests/:id/sessions",

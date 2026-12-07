@@ -9,9 +9,9 @@ permissions:
 jobs:
   # Validates the independent React + Vite frontend console (soroban-quorum-client/)
   # using Node 22 LTS and frozen pnpm lockfile: strict TypeScript checking, ESLint,
-  # and Vite production bundling. No frontend test script exists in package.json yet.
+  # Vitest/RTL unit & component tests, and Vite production bundling.
   frontend-checks:
-    name: Frontend Typecheck, Lint & Build
+    name: Frontend Typecheck, Lint, Test & Build
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -50,8 +50,8 @@ jobs:
       - name: ESLint check
         run: pnpm lint
 
-      # Note: soroban-quorum-client/package.json does not define a test script yet.
-      # Add frontend test execution here once Vitest / Playwright tests are implemented.
+      - name: Frontend Vitest & RTL suite
+        run: pnpm test
 
       - name: Production Vite build
         run: pnpm build

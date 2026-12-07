@@ -182,10 +182,7 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
   }, []);
 
   const isAnyModalOpen =
-    isCancelModalOpen ||
-    sessionIdToClose !== null ||
-    isRetryModalOpen ||
-    isXdrDrawerOpen;
+    isCancelModalOpen || sessionIdToClose !== null || isRetryModalOpen || isXdrDrawerOpen;
 
   // ── Data fetching & 15s polling ─────────────────────────────────────────
 
@@ -289,13 +286,7 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
         setIsCancelModalOpen(false);
         await handleLifecycleActionError(caughtError);
       }
-    }, [
-      cancelReason,
-      handleLifecycleActionError,
-      requestId,
-      resolvedClient,
-      setSigningRequest,
-    ]),
+    }, [cancelReason, handleLifecycleActionError, requestId, resolvedClient, setSigningRequest]),
   );
 
   const { execute: executeRetryRequest, isPending: isRetryingRequest } = useAsyncAction(
@@ -314,32 +305,29 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
         setIsRetryModalOpen(false);
         await handleLifecycleActionError(caughtError);
       }
-    }, [
-      handleLifecycleActionError,
-      requestId,
-      resolvedClient,
-      retryReason,
-      setSigningRequest,
-    ]),
+    }, [handleLifecycleActionError, requestId, resolvedClient, retryReason, setSigningRequest]),
   );
 
-  const handleCopySessionUrl = useCallback(async (sessionId: string) => {
-    const shareUrl = buildSessionShareUrl(requestId, sessionId);
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(shareUrl);
+  const handleCopySessionUrl = useCallback(
+    async (sessionId: string) => {
+      const shareUrl = buildSessionShareUrl(requestId, sessionId);
+      try {
+        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(shareUrl);
+        }
+        setCopiedSessionId(sessionId);
+        if (copyResetTimerRef.current !== null) {
+          clearTimeout(copyResetTimerRef.current);
+        }
+        copyResetTimerRef.current = setTimeout(() => {
+          setCopiedSessionId(null);
+        }, 2_000);
+      } catch {
+        // Clipboard may be unavailable in restricted contexts; ignore silently
       }
-      setCopiedSessionId(sessionId);
-      if (copyResetTimerRef.current !== null) {
-        clearTimeout(copyResetTimerRef.current);
-      }
-      copyResetTimerRef.current = setTimeout(() => {
-        setCopiedSessionId(null);
-      }, 2_000);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts; ignore silently
-    }
-  }, [requestId]);
+    },
+    [requestId],
+  );
 
   const formIdPrefix = useId();
   const autoRefreshCheckboxId = `${formIdPrefix}-auto-refresh`;
@@ -445,8 +433,7 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
     !isNodeDegraded &&
     !isStartingSession;
 
-  const canCancelRequest =
-    CANCELLABLE_STATUSES.has(signingRequest.status) && !isCancellingRequest;
+  const canCancelRequest = CANCELLABLE_STATUSES.has(signingRequest.status) && !isCancellingRequest;
 
   const isReadyToExecute = signingRequest.status === "READY";
   const canCloneRequest = CLONABLE_STATUSES.has(signingRequest.status) || isLedgerExpired;

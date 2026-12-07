@@ -5,7 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
 import { OperatorAuthProvider } from "../../src/context/OperatorAuthContext";
-import { CloneRequestDraftProvider, useCloneRequestDraft } from "../../src/hooks/useCloneRequestDraft";
+import {
+  CloneRequestDraftProvider,
+  useCloneRequestDraft,
+} from "../../src/hooks/useCloneRequestDraft";
 import {
   SigningRequestDetailPage,
   type SigningRequestDetailClient,
@@ -101,13 +104,13 @@ function buildDefaultClient(
     createSigningSession: vi.fn().mockResolvedValue(buildSigningSession()),
     closeSigningSession: vi
       .fn()
-      .mockResolvedValue(buildSigningSession({ status: "CLOSED", closedAt: "2026-12-02T10:10:00.000Z" })),
+      .mockResolvedValue(
+        buildSigningSession({ status: "CLOSED", closedAt: "2026-12-02T10:10:00.000Z" }),
+      ),
     cancelSigningRequest: vi
       .fn()
       .mockResolvedValue(buildSigningRequestDetail({ status: "CANCELLED" })),
-    retrySigningRequest: vi
-      .fn()
-      .mockResolvedValue(buildSigningRequestDetail({ status: "READY" })),
+    retrySigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail({ status: "READY" })),
     ...overrides,
   };
 }
@@ -150,10 +153,7 @@ function renderDetailPage({
                 path="/requests/:requestId"
                 element={<SigningRequestDetailPage client={resolvedClient} />}
               />
-              <Route
-                path="/requests/new"
-                element={<ClonedDraftProbe />}
-              />
+              <Route path="/requests/new" element={<ClonedDraftProbe />} />
               <Route
                 path="/requests/:requestId/sessions/:sessionId"
                 element={<span data-testid="signing-session-page">Session Workspace</span>}
@@ -196,9 +196,7 @@ describe("SigningRequestDetailPage", () => {
     const mockClient = buildDefaultClient();
     renderDetailPage({ initialPath: "/requests/not-a-uuid", client: mockClient });
 
-    expect(
-      screen.getByRole("heading", { name: "Invalid Signing Request ID" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Invalid Signing Request ID" })).toBeInTheDocument();
     expect(mockClient.getSigningRequest).not.toHaveBeenCalled();
   });
 
@@ -312,9 +310,7 @@ describe("SigningRequestDetailPage", () => {
   it("reopens a FAILED request via ConfirmModal and retrySigningRequest", async () => {
     const user = userEvent.setup();
     const mockClient = buildDefaultClient({
-      getSigningRequest: vi
-        .fn()
-        .mockResolvedValue(buildSigningRequestDetail({ status: "FAILED" })),
+      getSigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail({ status: "FAILED" })),
     });
     renderDetailPage({ client: mockClient });
 
@@ -351,9 +347,7 @@ describe("SigningRequestDetailPage", () => {
     renderDetailPage({ client: mockClient });
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Operator Authentication" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Operator Authentication" })).toBeInTheDocument();
     });
   });
 
@@ -394,9 +388,7 @@ describe("SigningRequestDetailPage", () => {
     renderDetailPage();
 
     await screen.findByRole("heading", { name: "Treasury Weekly Disbursement" });
-    expect(
-      screen.queryByRole("button", { name: "Clone as New Request" }),
-    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Clone as New Request" })).not.toBeInTheDocument();
 
     const expiredClient = buildDefaultClient({
       getSigningRequest: vi

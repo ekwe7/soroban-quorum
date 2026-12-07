@@ -6,7 +6,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
 import { OperatorAuthProvider } from "../../src/context/OperatorAuthContext";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
-import { CloneRequestDraftProvider, useCloneRequestDraft } from "../../src/hooks/useCloneRequestDraft";
+import {
+  CloneRequestDraftProvider,
+  useCloneRequestDraft,
+} from "../../src/hooks/useCloneRequestDraft";
 import {
   CreateSigningRequestPage,
   type CreateSigningRequestClient,
@@ -204,10 +207,7 @@ function renderCreateRequestPage({
                 path="/requests"
                 element={<span data-testid="requests-list-page">Requests List</span>}
               />
-              <Route
-                path="/accounts"
-                element={<span data-testid="accounts-page">Accounts</span>}
-              />
+              <Route path="/accounts" element={<span data-testid="accounts-page">Accounts</span>} />
             </Routes>
           </CloneRequestDraftProvider>
         </NodeStatusProvider>
@@ -264,9 +264,7 @@ async function fillRequiredFields(user: ReturnType<typeof userEvent.setup>) {
 describe("CreateSigningRequestPage initial render", () => {
   it("shows the page heading", async () => {
     renderCreateRequestPage();
-    expect(
-      await screen.findByRole("heading", { name: "New Signing Request" }),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "New Signing Request" })).toBeInTheDocument();
   });
 
   it("shows an empty-state blocker with a register link when no SmartAccounts exist", async () => {
@@ -304,12 +302,8 @@ describe("CreateSigningRequestPage authorization source mode toggle", () => {
     renderCreateRequestPage();
     await screen.findByRole("combobox", { name: /SmartAccount/i });
 
-    expect(
-      screen.getByRole("textbox", { name: /Simulated Transaction XDR/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("textbox", { name: /Host Function XDR/i }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /Simulated Transaction XDR/i })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Host Function XDR/i })).not.toBeInTheDocument();
   });
 
   it("switches to Host Function XDR + Auth Entry XDRs fields when Manual Split is selected", async () => {
@@ -320,9 +314,7 @@ describe("CreateSigningRequestPage authorization source mode toggle", () => {
     await user.click(screen.getByRole("radio", { name: /Manual Split/i }));
 
     expect(screen.getByRole("textbox", { name: /Host Function XDR/i })).toBeInTheDocument();
-    expect(
-      screen.getByRole("textbox", { name: /Authorization Entry XDRs/i }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /Authorization Entry XDRs/i })).toBeInTheDocument();
     expect(
       screen.queryByRole("textbox", { name: /Simulated Transaction XDR/i }),
     ).not.toBeInTheDocument();
@@ -336,12 +328,8 @@ describe("CreateSigningRequestPage authorization source mode toggle", () => {
     await user.click(screen.getByRole("radio", { name: /Manual Split/i }));
     await user.click(screen.getByRole("radio", { name: /Simulated Transaction XDR/i }));
 
-    expect(
-      screen.getByRole("textbox", { name: /Simulated Transaction XDR/i }),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByRole("textbox", { name: /Host Function XDR/i }),
-    ).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /Simulated Transaction XDR/i })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Host Function XDR/i })).not.toBeInTheDocument();
   });
 });
 
@@ -375,7 +363,9 @@ describe("CreateSigningRequestPage client-side validation", () => {
 
     expect(mockClient.createSigningRequest).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/Required threshold must be between 1 and the number of participants/i),
+      await screen.findByText(
+        /Required threshold must be between 1 and the number of participants/i,
+      ),
     ).toBeInTheDocument();
   });
 
@@ -396,9 +386,7 @@ describe("CreateSigningRequestPage client-side validation", () => {
     await user.click(screen.getByRole("button", { name: /Create Signing Request/i }));
 
     expect(mockClient.createSigningRequest).not.toHaveBeenCalled();
-    expect(
-      await screen.findByText(/must be a valid base64-encoded string/i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/must be a valid base64-encoded string/i)).toBeInTheDocument();
   });
 
   it("blocks submission with invalid base64 in Authorization Entry XDRs in Manual Split mode", async () => {
@@ -426,7 +414,9 @@ describe("CreateSigningRequestPage client-side validation", () => {
 
     expect(mockClient.createSigningRequest).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/Each Authorization Entry XDR must be a valid base64-encoded string/i),
+      await screen.findByText(
+        /Each Authorization Entry XDR must be a valid base64-encoded string/i,
+      ),
     ).toBeInTheDocument();
   });
 });
@@ -550,9 +540,7 @@ describe("CreateSigningRequestPage MutationConfirmModal flow", () => {
     await user.click(screen.getByRole("button", { name: /Create Signing Request/i }));
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Wallet Mutation Detected" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Wallet Mutation Detected" })).toBeInTheDocument();
     });
 
     expect(screen.getByText("add_signer")).toBeInTheDocument();
@@ -581,9 +569,7 @@ describe("CreateSigningRequestPage MutationConfirmModal flow", () => {
     });
     expect(acknowledgeButton).toBeDisabled();
 
-    await user.click(
-      screen.getByRole("checkbox", { name: /I understand this request modifies/i }),
-    );
+    await user.click(screen.getByRole("checkbox", { name: /I understand this request modifies/i }));
 
     expect(acknowledgeButton).not.toBeDisabled();
   });
@@ -755,9 +741,7 @@ describe("CreateSigningRequestPage 401 auth recovery", () => {
     await user.click(screen.getByRole("button", { name: /Create Signing Request/i }));
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Operator Authentication" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Operator Authentication" })).toBeInTheDocument();
     });
   });
 });
@@ -840,9 +824,7 @@ describe("CreateSigningRequestPage clone draft prefill", () => {
     await screen.findByRole("combobox", { name: /SmartAccount/i });
 
     expect(screen.getByRole("textbox", { name: /Title/i })).toHaveValue("Cloned Request Title");
-    expect(screen.getByRole("textbox", { name: /Description/i })).toHaveValue(
-      "Cloned description",
-    );
+    expect(screen.getByRole("textbox", { name: /Description/i })).toHaveValue("Cloned description");
     expect(screen.getByDisplayValue("Cloned Signer")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Manual Split/i })).toBeChecked();
     expect(screen.getByRole("textbox", { name: /Host Function XDR/i })).toHaveValue(
@@ -888,9 +870,7 @@ describe("CreateSigningRequestPage node degraded state", () => {
     await screen.findByRole("combobox", { name: /SmartAccount/i });
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /Create Signing Request/i }),
-      ).toBeDisabled();
+      expect(screen.getByRole("button", { name: /Create Signing Request/i })).toBeDisabled();
     });
   });
 });

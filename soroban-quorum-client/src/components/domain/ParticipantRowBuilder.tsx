@@ -130,7 +130,9 @@ export function validateParticipantRows(participants: readonly ParticipantInputP
   if (duplicateFingerprints.size > 0) {
     return false;
   }
-  return participants.every((participant) => !hasAnyRowValidationError(validateParticipantRow(participant)));
+  return participants.every(
+    (participant) => !hasAnyRowValidationError(validateParticipantRow(participant)),
+  );
 }
 
 export function ParticipantRowBuilder({

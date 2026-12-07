@@ -137,7 +137,11 @@ export function verifyDelegatedAuthEntry(params: {
     }
   }
 
-  if (creds.signature.type !== "scvVec" || !creds.signature.vec || creds.signature.vec.length === 0) {
+  if (
+    creds.signature.type !== "scvVec" ||
+    !creds.signature.vec ||
+    creds.signature.vec.length === 0
+  ) {
     throw new AuthorizationIntegrityError("Delegated credentials signature vector is empty");
   }
 
@@ -157,12 +161,16 @@ export function verifyDelegatedAuthEntry(params: {
     let sigBytes: Buffer | undefined;
     for (const field of item.map) {
       if (field.key.type === "scvSymbol" && field.val.type === "scvBytes") {
-        if (field.key.sym.toString() === "public_key") pkBytes = Buffer.from(field.val.bytes.toBytes());
-        if (field.key.sym.toString() === "signature") sigBytes = Buffer.from(field.val.bytes.toBytes());
+        if (field.key.sym.toString() === "public_key")
+          pkBytes = Buffer.from(field.val.bytes.toBytes());
+        if (field.key.sym.toString() === "signature")
+          sigBytes = Buffer.from(field.val.bytes.toBytes());
       }
     }
     if (!pkBytes || pkBytes.length !== 32 || !sigBytes || sigBytes.length !== 64) {
-      throw new AuthorizationIntegrityError("Malformed public_key or signature inside delegated entry");
+      throw new AuthorizationIntegrityError(
+        "Malformed public_key or signature inside delegated entry",
+      );
     }
     const kp = Keypair.fromPublicKey(StrKey.encodeEd25519PublicKey(pkBytes));
     if (!kp.verify(payloadHash, sigBytes)) {

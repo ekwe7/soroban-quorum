@@ -77,9 +77,9 @@ export function MutationConfirmModal({
           <div className="banner banner--danger" role="alert">
             <strong>Security Warning — Wallet Mutation Guard</strong>
             <p className="mutation-modal-warning-text">
-              This signing request contains authorization entries that will modify the SmartAccount's
-              signers, policies, or WASM code. These are irreversible on-chain changes. Proceed only
-              if you have explicitly reviewed the transaction payload.
+              This signing request contains authorization entries that will modify the
+              SmartAccount's signers, policies, or WASM code. These are irreversible on-chain
+              changes. Proceed only if you have explicitly reviewed the transaction payload.
             </p>
           </div>
 
@@ -103,9 +103,7 @@ export function MutationConfirmModal({
               className="mutation-modal-checkbox"
               checked={hasCheckedAcknowledgement}
               disabled={isConfirming}
-              onChange={(changeEvent) =>
-                setHasCheckedAcknowledgement(changeEvent.target.checked)
-              }
+              onChange={(changeEvent) => setHasCheckedAcknowledgement(changeEvent.target.checked)}
             />
             <label htmlFor={checkboxId} className="text-body mutation-modal-checkbox-label">
               I understand this request modifies SmartAccount signers, policies, or WASM code and I

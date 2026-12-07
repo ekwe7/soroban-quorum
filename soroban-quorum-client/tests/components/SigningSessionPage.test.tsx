@@ -5,10 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
 import { OperatorAuthProvider } from "../../src/context/OperatorAuthContext";
-import {
-  SigningSessionPage,
-  type SigningSessionClient,
-} from "../../src/pages/SigningSessionPage";
+import { SigningSessionPage, type SigningSessionClient } from "../../src/pages/SigningSessionPage";
 import { ApiClientError } from "../../src/services/apiErrors";
 import type { SigningRequestDetailDto, SigningSessionDto } from "../../src/types/api";
 
@@ -96,9 +93,7 @@ function buildSigningRequestDetail(
   };
 }
 
-function buildDefaultClient(
-  overrides: Partial<SigningSessionClient> = {},
-): SigningSessionClient {
+function buildDefaultClient(overrides: Partial<SigningSessionClient> = {}): SigningSessionClient {
   return {
     getSigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail()),
     submitSignature: vi.fn().mockResolvedValue(
@@ -169,17 +164,13 @@ describe("SigningSessionPage", () => {
       client: mockClient,
     });
 
-    expect(
-      screen.getByRole("heading", { name: "Invalid Signing Session ID" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Invalid Signing Session ID" })).toBeInTheDocument();
     expect(mockClient.getSigningRequest).not.toHaveBeenCalled();
   });
 
   it("renders Signing Session Not Found when sessionId is missing from request sessions", async () => {
     const mockClient = buildDefaultClient({
-      getSigningRequest: vi
-        .fn()
-        .mockResolvedValue(buildSigningRequestDetail({ sessions: [] })),
+      getSigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail({ sessions: [] })),
     });
 
     renderSessionPage({ client: mockClient });
@@ -205,9 +196,7 @@ describe("SigningSessionPage", () => {
     renderSessionPage({ client: mockClient });
 
     expect(await screen.findByText("Signing Session Locked (CLOSED)")).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /Submit Ed25519 Signature/i }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Submit Ed25519 Signature/i })).toBeDisabled();
   });
 
   it("blocks invalid signatureHex client-side before calling submitSignature", async () => {
@@ -313,9 +302,7 @@ describe("SigningSessionPage", () => {
 
     // 422
     await user.click(screen.getByRole("button", { name: /Submit Ed25519 Signature/i }));
-    expect(
-      await screen.findByText("Ed25519 signature failed verification"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Ed25519 signature failed verification")).toBeInTheDocument();
 
     // 410 triggers request refresh
     await user.click(screen.getByRole("button", { name: /Submit Ed25519 Signature/i }));
@@ -326,9 +313,7 @@ describe("SigningSessionPage", () => {
     // 401 opens Operator Authentication modal
     await user.click(screen.getByRole("button", { name: /Submit Ed25519 Signature/i }));
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Operator Authentication" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Operator Authentication" })).toBeInTheDocument();
     });
   });
 });

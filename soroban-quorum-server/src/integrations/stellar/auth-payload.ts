@@ -23,8 +23,7 @@ export const WALLET_MUTATION_FUNCTIONS: ReadonlySet<string> = new Set([
 ]);
 
 export type ContractSigner =
-  | { tag: "Delegated"; values: [string] }
-  | { tag: "External"; values: [string, Buffer] };
+  { tag: "Delegated"; values: [string] } | { tag: "External"; values: [string, Buffer] };
 
 export interface AuthPayloadData {
   contextRuleIds: number[];
@@ -274,9 +273,7 @@ export function extractFromSimulatedTransaction(
 
   const innerTx = "innerTransaction" in tx ? tx.innerTransaction : tx;
   if (innerTx.operations.length !== 1 || innerTx.operations[0].type !== "invokeHostFunction") {
-    throw new ValidationError(
-      "Transaction must contain exactly one invokeHostFunction operation",
-    );
+    throw new ValidationError("Transaction must contain exactly one invokeHostFunction operation");
   }
 
   const op = innerTx.operations[0];

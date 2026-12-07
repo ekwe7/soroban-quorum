@@ -99,7 +99,9 @@ export function DelegatedSigningPanel({
       }
 
       if (!selectedParticipant.accountAddress) {
-        setValidationErrorMessage("Selected delegated participant is missing a Stellar G... address.");
+        setValidationErrorMessage(
+          "Selected delegated participant is missing a Stellar G... address.",
+        );
         return;
       }
 
@@ -196,8 +198,8 @@ export function DelegatedSigningPanel({
     return (
       <div className="delegated-empty-state">
         <p className="text-body">
-          No <code className="text-mono-code">DELEGATED_G</code> participants are configured for this
-          signing request.
+          No <code className="text-mono-code">DELEGATED_G</code> participants are configured for
+          this signing request.
         </p>
       </div>
     );
@@ -300,8 +302,8 @@ export function DelegatedSigningPanel({
           }}
         />
         <p className="field-hint text-meta">
-          Sign the unsigned authorization entry above with your Stellar account wallet and paste
-          the signed XDR here. Whitespace and newlines are stripped automatically.
+          Sign the unsigned authorization entry above with your Stellar account wallet and paste the
+          signed XDR here. Whitespace and newlines are stripped automatically.
         </p>
         {validationErrorMessage && (
           <p className="field-error" role="alert">

@@ -331,9 +331,7 @@ export function AuditTrailPage({ client, pageLimit = AUDIT_PAGE_LIMIT }: AuditTr
                 </dl>
 
                 <details className="audit-payload-details">
-                  <summary className="text-meta audit-payload-summary">
-                    Event Payload JSON
-                  </summary>
+                  <summary className="text-meta audit-payload-summary">Event Payload JSON</summary>
                   <pre className="audit-payload-pre text-mono-code">
                     {JSON.stringify(auditEvent.payload, null, 2)}
                   </pre>
@@ -364,9 +362,7 @@ export function AuditTrailPage({ client, pageLimit = AUDIT_PAGE_LIMIT }: AuditTr
               type="button"
               className="btn btn-secondary"
               disabled={!hasNextPage || isLoading || isRefreshing}
-              onClick={() =>
-                setCurrentOffset((previousOffset) => previousOffset + pageLimit)
-              }
+              onClick={() => setCurrentOffset((previousOffset) => previousOffset + pageLimit)}
             >
               Next
             </button>

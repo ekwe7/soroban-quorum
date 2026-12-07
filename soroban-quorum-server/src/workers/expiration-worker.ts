@@ -21,9 +21,7 @@ export interface WorkerTickResult {
 }
 
 export type WasmDriftInvalidationReason =
-  | "KNOWN_SCHEME_CHANGE"
-  | "UNKNOWN_WASM_UPGRADE"
-  | "SCHEME_OVERRIDE_RECONFIRM_REQUIRED";
+  "KNOWN_SCHEME_CHANGE" | "UNKNOWN_WASM_UPGRADE" | "SCHEME_OVERRIDE_RECONFIRM_REQUIRED";
 
 export interface AccountWasmDriftEvaluation {
   shouldUpdateAccount: boolean;
@@ -395,10 +393,7 @@ export async function runWorkerTick(deps: {
         .update(signingSessions)
         .set({ status: "EXPIRED", closedAt: now, updatedAt: now })
         .where(
-          and(
-            eq(signingSessions.signingRequestId, row.id),
-            eq(signingSessions.status, "ACTIVE"),
-          ),
+          and(eq(signingSessions.signingRequestId, row.id), eq(signingSessions.status, "ACTIVE")),
         );
 
       await appendAuditEvent(tx, {

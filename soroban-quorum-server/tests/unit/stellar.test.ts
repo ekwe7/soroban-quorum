@@ -76,17 +76,28 @@ describe("@soroban-quorum/stellar", () => {
     const encoded = writeAuthPayload({
       contextRuleIds: [0],
       signers: [
-        { signer: { tag: "External", values: [VERIFIER_ADDR, key32] }, signatureBytes: Buffer.alloc(64, 1) },
-        { signer: { tag: "External", values: [VERIFIER_ADDR, key65] }, signatureBytes: Buffer.alloc(64, 2) },
+        {
+          signer: { tag: "External", values: [VERIFIER_ADDR, key32] },
+          signatureBytes: Buffer.alloc(64, 1),
+        },
+        {
+          signer: { tag: "External", values: [VERIFIER_ADDR, key65] },
+          signatureBytes: Buffer.alloc(64, 2),
+        },
       ],
     });
     if (encoded.type !== "scvMap" || !encoded.map) throw new Error("expected map");
     const signersEntry = encoded.map.find(
       (e) => e.key.type === "scvSymbol" && e.key.sym.toString() === "signers",
     )!;
-    if (signersEntry.val.type !== "scvMap" || !signersEntry.val.map) throw new Error("expected map");
+    if (signersEntry.val.type !== "scvMap" || !signersEntry.val.map)
+      throw new Error("expected map");
     const firstKeyVec = signersEntry.val.map[0].key;
-    if (firstKeyVec.type !== "scvVec" || !firstKeyVec.vec?.[2] || firstKeyVec.vec[2].type !== "scvBytes") {
+    if (
+      firstKeyVec.type !== "scvVec" ||
+      !firstKeyVec.vec?.[2] ||
+      firstKeyVec.vec[2].type !== "scvBytes"
+    ) {
       throw new Error("expected external signer key");
     }
     const firstKeyBytes = firstKeyVec.vec[2].bytes.toBytes();
@@ -95,20 +106,8 @@ describe("@soroban-quorum/stellar", () => {
 
   it("computes distinct preimage-v1 vs legacy-concat digests and verifies Ed25519", () => {
     const entry = makeSampleAuthEntry("999", 8000);
-    const preimageRes = computeEntryAuthDigest(
-      Networks.TESTNET,
-      entry,
-      8000,
-      [0],
-      "preimage-v1",
-    );
-    const legacyRes = computeEntryAuthDigest(
-      Networks.TESTNET,
-      entry,
-      8000,
-      [0],
-      "legacy-concat",
-    );
+    const preimageRes = computeEntryAuthDigest(Networks.TESTNET, entry, 8000, [0], "preimage-v1");
+    const legacyRes = computeEntryAuthDigest(Networks.TESTNET, entry, 8000, [0], "legacy-concat");
 
     expect(preimageRes.signaturePayload.equals(legacyRes.signaturePayload)).toBe(true);
     expect(preimageRes.authDigest.equals(legacyRes.authDigest)).toBe(false);
@@ -306,9 +305,9 @@ describe("@soroban-quorum/stellar", () => {
     });
     const b64 = Buffer.from(delegatesEntry.toXdr()).toString("base64");
     const parsed = parseAuthEntryXdr(b64);
-    expect(() =>
-      computeEntryAuthDigest(Networks.TESTNET, parsed, 500, [0], "preimage-v1"),
-    ).toThrow(/ADDRESS_WITH_DELEGATES/);
+    expect(() => computeEntryAuthDigest(Networks.TESTNET, parsed, 500, [0], "preimage-v1")).toThrow(
+      /ADDRESS_WITH_DELEGATES/,
+    );
   });
 
   it("extracts hostFunction and auth entries from simulated transaction XDR and detects frozen hash drift", () => {
@@ -381,12 +380,11 @@ describe("@soroban-quorum/stellar", () => {
     const uncompressedPublicKey65 = spkiKeyBuffer.subarray(spkiKeyBuffer.length - 65);
     const publicKey65Hex = uncompressedPublicKey65.toString("hex");
     const credentialIdBytes = Buffer.from("webauthn-credential-identifier-bytes", "utf8");
-    const combinedPublicKeyAndCredentialHex =
-      publicKey65Hex + credentialIdBytes.toString("hex");
+    const combinedPublicKeyAndCredentialHex = publicKey65Hex + credentialIdBytes.toString("hex");
 
-    expect(normalizeWebAuthnPublicKeyHex(`  ${combinedPublicKeyAndCredentialHex.toUpperCase()}  `)).toBe(
-      combinedPublicKeyAndCredentialHex,
-    );
+    expect(
+      normalizeWebAuthnPublicKeyHex(`  ${combinedPublicKeyAndCredentialHex.toUpperCase()}  `),
+    ).toBe(combinedPublicKeyAndCredentialHex);
     expect(() => normalizeWebAuthnPublicKeyHex("abcd")).toThrow(/65-byte uncompressed P-256/);
     expect(() => normalizeWebAuthnPublicKeyHex(`02${"aa".repeat(64)}`)).toThrow(
       /65-byte uncompressed P-256/,
@@ -442,10 +440,7 @@ describe("@soroban-quorum/stellar", () => {
   });
 
   it("maps Soroban RPC getTransaction responses across SUCCESS, FAILED, and NOT_FOUND", async () => {
-    const rpcClient = new StellarRpcClient(
-      "https://soroban-testnet.stellar.org",
-      Networks.TESTNET,
-    );
+    const rpcClient = new StellarRpcClient("https://soroban-testnet.stellar.org", Networks.TESTNET);
     const stubbedServer = rpcClient.server as unknown as {
       getTransaction: (hash: string) => Promise<rpc.Api.GetTransactionResponse>;
     };

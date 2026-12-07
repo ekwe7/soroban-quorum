@@ -99,10 +99,11 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
   });
 
   it("parses, deduplicates, and validates multi-origin CORS_ORIGIN configuration", () => {
-    expect(parseCommaSeparatedList(" http://localhost:5173 , , https://quorum.internal , http://localhost:5173 ")).toEqual([
-      "http://localhost:5173",
-      "https://quorum.internal",
-    ]);
+    expect(
+      parseCommaSeparatedList(
+        " http://localhost:5173 , , https://quorum.internal , http://localhost:5173 ",
+      ),
+    ).toEqual(["http://localhost:5173", "https://quorum.internal"]);
 
     const defaultConfig = loadConfig({});
     expect(defaultConfig.corsOrigins).toEqual(["http://localhost:5173"]);
@@ -254,7 +255,9 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       offset: 0,
       search: undefined,
     });
-    expect(listSmartAccountsQuerySchema.parse({ search: "   ", limit: "25", offset: "10" })).toEqual({
+    expect(
+      listSmartAccountsQuerySchema.parse({ search: "   ", limit: "25", offset: "10" }),
+    ).toEqual({
       limit: 25,
       offset: 10,
       search: undefined,

@@ -49,7 +49,10 @@ export function FrozenContextCard({
           <dt className="text-meta frozen-context-label">SmartAccount Contract</dt>
           <dd className="frozen-context-value frozen-context-account-row">
             <CopyableIdentifier value={smartAccountContractId} kind="contract" truncate />
-            <Link to={`/accounts/${smartAccountId}`} className="text-meta frozen-context-account-link">
+            <Link
+              to={`/accounts/${smartAccountId}`}
+              className="text-meta frozen-context-account-link"
+            >
               View Account
             </Link>
           </dd>

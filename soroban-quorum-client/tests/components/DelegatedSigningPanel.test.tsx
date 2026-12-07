@@ -72,7 +72,9 @@ describe("DelegatedSigningPanel", () => {
     await user.click(screen.getByRole("button", { name: /Submit Delegated Signature/i }));
     expect(props.submitSignature).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/Signed Authorization Entry XDR must be a valid base64-encoded string/i),
+      await screen.findByText(
+        /Signed Authorization Entry XDR must be a valid base64-encoded string/i,
+      ),
     ).toBeInTheDocument();
 
     const signedXdrTextarea = screen.getByRole("textbox", {
@@ -185,8 +187,6 @@ describe("DelegatedSigningPanel", () => {
   it("disables Submit Delegated Signature when isSigningDisabled is true", () => {
     renderPanel({ isSigningDisabled: true });
 
-    expect(
-      screen.getByRole("button", { name: /Submit Delegated Signature/i }),
-    ).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Submit Delegated Signature/i })).toBeDisabled();
   });
 });

@@ -269,11 +269,7 @@ describe("ParticipantRowBuilder S... secret seed rejection", () => {
   it("shows a zero-key-custody warning banner when a secret seed is pasted into the public key field for ED25519_EXTERNAL", async () => {
     const user = userEvent.setup();
 
-    render(
-      <ControlledParticipantRowBuilder
-        showValidationErrors
-      />,
-    );
+    render(<ControlledParticipantRowBuilder showValidationErrors />);
 
     const publicKeyInput = screen.getByRole("textbox", {
       name: "Ed25519 Public Key (64 Hex Characters)",
@@ -292,11 +288,7 @@ describe("ParticipantRowBuilder S... secret seed rejection", () => {
   it("shows a zero-key-custody warning when a secret seed is typed into the verifier address field", async () => {
     const user = userEvent.setup();
 
-    render(
-      <ControlledParticipantRowBuilder
-        showValidationErrors
-      />,
-    );
+    render(<ControlledParticipantRowBuilder showValidationErrors />);
 
     const verifierInput = screen.getByRole("textbox", {
       name: "Verifier Contract Address (C...)",
@@ -337,11 +329,7 @@ describe("ParticipantRowBuilder S... secret seed rejection", () => {
   it("marks the secret-seed-containing input as aria-invalid", async () => {
     const user = userEvent.setup();
 
-    render(
-      <ControlledParticipantRowBuilder
-        showValidationErrors
-      />,
-    );
+    render(<ControlledParticipantRowBuilder showValidationErrors />);
 
     const publicKeyInput = screen.getByRole("textbox", {
       name: "Ed25519 Public Key (64 Hex Characters)",
@@ -370,11 +358,7 @@ describe("ParticipantRowBuilder duplicate fingerprint detection", () => {
       },
     ];
 
-    render(
-      <ControlledParticipantRowBuilder
-        initialParticipants={duplicateParticipants}
-      />,
-    );
+    render(<ControlledParticipantRowBuilder initialParticipants={duplicateParticipants} />);
 
     // The duplicate warning banner should be present without any user interaction
     const duplicateWarningBanner = screen.getByText(/Duplicate signer fingerprint detected/i);
@@ -393,11 +377,7 @@ describe("ParticipantRowBuilder duplicate fingerprint detection", () => {
       },
     ];
 
-    render(
-      <ControlledParticipantRowBuilder
-        initialParticipants={duplicateParticipants}
-      />,
-    );
+    render(<ControlledParticipantRowBuilder initialParticipants={duplicateParticipants} />);
 
     const duplicateBadges = screen.getAllByText("Duplicate Fingerprint");
     expect(duplicateBadges).toHaveLength(2);
@@ -459,11 +439,7 @@ describe("ParticipantRowBuilder duplicate fingerprint detection", () => {
       },
     ];
 
-    render(
-      <ControlledParticipantRowBuilder
-        initialParticipants={populatedParticipants}
-      />,
-    );
+    render(<ControlledParticipantRowBuilder initialParticipants={populatedParticipants} />);
 
     expect(screen.getByText("Signer Fingerprint Preview:")).toBeInTheDocument();
     expect(
@@ -762,7 +738,11 @@ describe("SignerProgressList participant row rendering", () => {
 
   it("renders per-entry rows with entry index and role labels", () => {
     const participant = buildSigningParticipant();
-    const entryOne = buildAuthorizationEntry({ id: ENTRY_UUID_ONE, entryIndex: 0, entryRole: "ROOT" });
+    const entryOne = buildAuthorizationEntry({
+      id: ENTRY_UUID_ONE,
+      entryIndex: 0,
+      entryRole: "ROOT",
+    });
     const entryTwo = buildAuthorizationEntry({
       id: ENTRY_UUID_TWO,
       entryIndex: 1,

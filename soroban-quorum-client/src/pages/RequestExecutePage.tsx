@@ -107,10 +107,12 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
 
   // ── Pipeline state ──────────────────────────────────────────────────────
 
-  const [assembledResult, setAssembledResult] =
-    useState<AssembleAuthorizationResponse | null>(null);
-  const [resimulateResult, setResimulateResult] =
-    useState<ResimulateTransactionResponse | null>(null);
+  const [assembledResult, setAssembledResult] = useState<AssembleAuthorizationResponse | null>(
+    null,
+  );
+  const [resimulateResult, setResimulateResult] = useState<ResimulateTransactionResponse | null>(
+    null,
+  );
   const [submitResult, setSubmitResult] = useState<SubmitTransactionResponse | null>(null);
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>("");
@@ -127,18 +129,12 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
 
   // ── Request data & polling ──────────────────────────────────────────────
 
-  const {
-    signingRequest,
-    isLoading,
-    isInvalidUuid,
-    isNotFound,
-    errorMessage,
-    refresh,
-  } = useSigningRequest({
-    requestId,
-    client: resolvedClient,
-    pausePolling: isBroadcastConfirmOpen,
-  });
+  const { signingRequest, isLoading, isInvalidUuid, isNotFound, errorMessage, refresh } =
+    useSigningRequest({
+      requestId,
+      client: resolvedClient,
+      pausePolling: isBroadcastConfirmOpen,
+    });
 
   useEffect(() => {
     if (!relayerConfigured && submissionChannel === "RELAYER") {
@@ -430,11 +426,9 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
 
   const isLedgerExpired =
     rpcLatestLedger !== null && rpcLatestLedger >= signingRequest.minExpirationLedger;
-  const isThresholdMet =
-    signingRequest.verifiedSignatureCount >= signingRequest.requiredThreshold;
+  const isThresholdMet = signingRequest.verifiedSignatureCount >= signingRequest.requiredThreshold;
   const isRequestExecutable =
-    (signingRequest.status === "READY" ||
-      (signingRequest.status === "OPEN" && isThresholdMet)) &&
+    (signingRequest.status === "READY" || (signingRequest.status === "OPEN" && isThresholdMet)) &&
     !isLedgerExpired;
 
   const canAssemble = isRequestExecutable && !isAssembling;
@@ -603,7 +597,8 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
             2. Re-Simulate Outer Transaction
           </h2>
           <p className="text-meta">
-            Build and simulate the outer transaction with a fee payer account before signing/broadcast.
+            Build and simulate the outer transaction with a fee payer account before
+            signing/broadcast.
           </p>
 
           <form className="execute-form" onSubmit={handleResimulateSubmit} noValidate>
@@ -806,7 +801,9 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
                 <div className="execute-meta-item">
                   <dt className="text-meta">Ledger</dt>
                   <dd className="text-mono-code">
-                    {submitResult.ledgerNumber !== null ? `#${submitResult.ledgerNumber}` : "Pending"}
+                    {submitResult.ledgerNumber !== null
+                      ? `#${submitResult.ledgerNumber}`
+                      : "Pending"}
                   </dd>
                 </div>
               </dl>

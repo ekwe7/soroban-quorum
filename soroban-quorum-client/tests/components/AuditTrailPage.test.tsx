@@ -86,9 +86,7 @@ describe("AuditTrailPage", () => {
       client: mockClient,
     });
 
-    expect(
-      screen.getByRole("heading", { name: "Invalid Signing Request ID" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Invalid Signing Request ID" })).toBeInTheDocument();
     expect(mockClient.getAuditTrail).not.toHaveBeenCalled();
   });
 
@@ -204,9 +202,7 @@ describe("AuditTrailPage", () => {
     });
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("dialog", { name: "Operator Authentication" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("dialog", { name: "Operator Authentication" })).toBeInTheDocument();
     });
   });
 });

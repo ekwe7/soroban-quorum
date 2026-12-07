@@ -89,7 +89,9 @@ export function SignerProgressList({
                 ),
               }))
               .filter(
-                (pair): pair is { entry: AuthorizationEntryDto; signature: CollectedSignatureDto } =>
+                (
+                  pair,
+                ): pair is { entry: AuthorizationEntryDto; signature: CollectedSignatureDto } =>
                   pair.signature !== undefined,
               );
 

@@ -13,7 +13,7 @@ export const KNOWN_AUTH_DIGEST_SCHEMES: Readonly<Record<string, AuthDigestScheme
   // stellar-accounts v0.7.3 (GHSA-jpg9-m7w4-c7wc patch, same digest)
   "203e2970d9fed24fb5fca2e0aeebb3c1e4648b76dd6601567178e6474c9fec6f": "legacy-concat",
   // stellar-accounts v0.8.0 (PR #868, AuthDigestPreimage)
-  "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1": "preimage-v1",
+  c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1: "preimage-v1",
 });
 
 export interface EntryAuthDigest {
@@ -78,9 +78,7 @@ export function buildLegacyAuthDigest(
   signaturePayload: Buffer,
   contextRuleIds: readonly number[],
 ): Buffer {
-  const ruleIdsXdr = xdr.ScVal.scvVec(
-    contextRuleIds.map((id) => xdr.ScVal.scvU32(id)),
-  ).toXdr();
+  const ruleIdsXdr = xdr.ScVal.scvVec(contextRuleIds.map((id) => xdr.ScVal.scvU32(id))).toXdr();
   return Buffer.from(hash(Buffer.concat([signaturePayload, Buffer.from(ruleIdsXdr)])));
 }
 

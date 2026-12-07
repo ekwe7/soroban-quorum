@@ -30,14 +30,8 @@ export function SettingsPage({ client }: SettingsPageProps) {
     refreshNodeStatus,
   } = useNodeStatus();
 
-  const {
-    token,
-    actorLabel,
-    isAuthenticated,
-    setCredentials,
-    clearCredentials,
-    onUnauthorized,
-  } = useOperatorAuth();
+  const { token, actorLabel, isAuthenticated, setCredentials, clearCredentials, onUnauthorized } =
+    useOperatorAuth();
 
   const tokenRef = useRef(token);
   const actorLabelRef = useRef(actorLabel);
@@ -201,9 +195,7 @@ export function SettingsPage({ client }: SettingsPageProps) {
                 <dd>
                   <span
                     className={`status-badge ${
-                      publicConfig.relayerConfigured
-                        ? "status-badge--ready"
-                        : "status-badge--muted"
+                      publicConfig.relayerConfigured ? "status-badge--ready" : "status-badge--muted"
                     }`}
                   >
                     {publicConfig.relayerConfigured ? "Configured" : "Not Configured"}
@@ -219,9 +211,7 @@ export function SettingsPage({ client }: SettingsPageProps) {
                       publicConfig.authRequired ? "status-badge--info" : "status-badge--muted"
                     }`}
                   >
-                    {publicConfig.authRequired
-                      ? "Bearer Auth Enforced"
-                      : "Open Dev / Proxy Mode"}
+                    {publicConfig.authRequired ? "Bearer Auth Enforced" : "Open Dev / Proxy Mode"}
                   </span>
                 </dd>
               </div>
@@ -237,7 +227,8 @@ export function SettingsPage({ client }: SettingsPageProps) {
                 Node Readiness &amp; Ledger Status
               </h2>
               <p className="text-meta settings-card-note">
-                Live coordinator connectivity from <code className="text-mono-code">GET /ready</code>.
+                Live coordinator connectivity from{" "}
+                <code className="text-mono-code">GET /ready</code>.
               </p>
             </div>
             <button
@@ -313,7 +304,11 @@ export function SettingsPage({ client }: SettingsPageProps) {
             </span>
           </div>
 
-          <form className="settings-session-form" onSubmit={handleSaveSessionCredentials} noValidate>
+          <form
+            className="settings-session-form"
+            onSubmit={handleSaveSessionCredentials}
+            noValidate
+          >
             <div className="settings-two-col">
               <div className="field">
                 <label htmlFor={bearerTokenInputId} className="field-label">

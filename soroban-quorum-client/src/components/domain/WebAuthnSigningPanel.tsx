@@ -74,11 +74,7 @@ function isWebAuthnSupported(): boolean {
 function isAuthenticatorAssertionResponse(
   response: AuthenticatorResponse,
 ): response is AuthenticatorAssertionResponse {
-  return (
-    "authenticatorData" in response &&
-    "clientDataJSON" in response &&
-    "signature" in response
-  );
+  return "authenticatorData" in response && "clientDataJSON" in response && "signature" in response;
 }
 
 /**
@@ -157,9 +153,7 @@ export function WebAuthnSigningPanel({
       }
 
       if (!isWebAuthnSupported()) {
-        setErrorMessage(
-          "WebAuthn passkey signing is not supported in this browser or context.",
-        );
+        setErrorMessage("WebAuthn passkey signing is not supported in this browser or context.");
         return;
       }
 
@@ -237,9 +231,7 @@ export function WebAuthnSigningPanel({
       const authenticatorDataBase64Url = encodeBufferToBase64Url(
         assertionResponse.authenticatorData,
       );
-      const clientDataJsonBase64Url = encodeBufferToBase64Url(
-        assertionResponse.clientDataJSON,
-      );
+      const clientDataJsonBase64Url = encodeBufferToBase64Url(assertionResponse.clientDataJSON);
       const signatureBase64Url = encodeBufferToBase64Url(assertionResponse.signature);
 
       try {
@@ -333,7 +325,8 @@ export function WebAuthnSigningPanel({
         <div className="banner banner--warn" role="alert">
           <strong>WebAuthn Unavailable</strong>
           <p className="webauthn-banner-text">
-            This browser or context does not expose <code className="text-mono-code">navigator.credentials.get</code>.
+            This browser or context does not expose{" "}
+            <code className="text-mono-code">navigator.credentials.get</code>.
           </p>
         </div>
       )}
@@ -428,7 +421,8 @@ export function WebAuthnSigningPanel({
           {selectedEntry && (
             <div className="webauthn-context-row">
               <dt className="text-meta">
-                WebAuthn Challenge ({isLegacyDigestScheme ? "authDigestHex" : "signaturePayloadHex"})
+                WebAuthn Challenge ({isLegacyDigestScheme ? "authDigestHex" : "signaturePayloadHex"}
+                )
               </dt>
               <dd>
                 <CopyableIdentifier value={activeChallengeHex} kind="hash" truncate />

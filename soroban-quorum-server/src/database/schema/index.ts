@@ -57,7 +57,9 @@ export const signingRequests = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique("signing_requests_account_frozen_unique").on(t.smartAccountId, t.frozenContextHash)],
+  (t) => [
+    unique("signing_requests_account_frozen_unique").on(t.smartAccountId, t.frozenContextHash),
+  ],
 );
 
 export const authorizationEntries = pgTable(
