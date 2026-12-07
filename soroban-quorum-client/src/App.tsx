@@ -9,6 +9,7 @@ import { DashboardPage } from "./pages/DashboardPage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SigningRequestsPage } from "./pages/SigningRequestsPage";
 import { SigningRequestDetailPage } from "./pages/SigningRequestDetailPage";
+import { SigningSessionPage } from "./pages/SigningSessionPage";
 import { SmartAccountDetailPage } from "./pages/SmartAccountDetailPage";
 import { SmartAccountsPage } from "./pages/SmartAccountsPage";
 
@@ -22,6 +23,7 @@ export function AppRoutes() {
         <Route path="/requests" element={<SigningRequestsPage />} />
         <Route path="/requests/new" element={<CreateSigningRequestPage />} />
         <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
+        <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route
           path="/accounts"
           element={

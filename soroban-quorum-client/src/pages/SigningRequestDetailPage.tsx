@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { AuthEntryInspector } from "../components/domain/AuthEntryInspector";
 import { CopyableIdentifier } from "../components/domain/CopyableIdentifier";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
 import { FrozenContextCard } from "../components/domain/FrozenContextCard";
@@ -8,6 +9,8 @@ import { SignerProgressList } from "../components/domain/SignerProgressList";
 import { StatusBadge } from "../components/domain/StatusBadge";
 import { XdrViewer } from "../components/domain/XdrViewer";
 import { ConfirmModal } from "../components/modals/ConfirmModal";
+import { ConfirmModal } from "../components/modals/ConfirmModal";
+import { SlideOverDrawer } from "../components/modals/SlideOverDrawer";
 import { useNodeStatus } from "../context/NodeStatusContext";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
 import { useAsyncAction } from "../hooks/useAsyncAction";
@@ -15,6 +18,7 @@ import { useSigningRequest } from "../hooks/useSigningRequest";
 import { createApiClient } from "../services/api";
 import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
+  AssembleAuthorizationResponse,
   CreateSigningSessionPayload,
   ReasonActionPayload,
   SigningRequestDetailDto,
@@ -45,6 +49,10 @@ export interface SigningRequestDetailClient {
     signingRequestId: string,
     body?: ReasonActionPayload,
   ) => Promise<SigningRequestDetailDto>;
+  assembleAuthorization?: (
+    signingRequestId: string,
+    sessionId?: string,
+  ) => Promise<AssembleAuthorizationResponse>;
 }
 
 export interface SigningRequestDetailPageProps {
@@ -116,6 +124,23 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
 
   const [isRetryModalOpen, setIsRetryModalOpen] = useState(false);
   const [retryReason, setRetryReason] = useState("");
+  const [isXdrDrawerOpen, setIsXdrDrawerOpen] = useState(false);
+
+  const fallbackAssembleAuthorization = useCallback(
+    (targetRequestId: string, sessionId?: string) => {
+      if (resolvedClient.assembleAuthorization) {
+        return resolvedClient.assembleAuthorization(targetRequestId, sessionId);
+      }
+      return createApiClient({
+        getCredentials: () => ({
+          token: tokenRef.current,
+          actorLabel: actorLabelRef.current,
+        }),
+        onUnauthorized,
+      }).assembleAuthorization(targetRequestId, sessionId);
+    },
+    [onUnauthorized, resolvedClient],
+  );
 
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -128,6 +153,10 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
 
   const isAnyModalOpen =
     isCancelModalOpen || sessionIdToClose !== null || isRetryModalOpen;
+    isCancelModalOpen ||
+    sessionIdToClose !== null ||
+    isRetryModalOpen ||
+    isXdrDrawerOpen;
 
   // ── Data fetching & 15s polling ─────────────────────────────────────────
 
@@ -639,10 +668,43 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
       </div>
 
       {/* ── Primary 8/4 Workspace ── */}
+      <SlideOverDrawer
+        isOpen={isXdrDrawerOpen}
+        title="Inspect Full XDR & Authorization Entries"
+        onClose={() => setIsXdrDrawerOpen(false)}
+      >
+        <AuthEntryInspector
+          signingRequestId={signingRequest.id}
+          status={signingRequest.status}
+          requiredThreshold={signingRequest.requiredThreshold}
+          verifiedSignatureCount={signingRequest.verifiedSignatureCount}
+          minExpirationLedger={signingRequest.minExpirationLedger}
+          rpcLatestLedger={rpcLatestLedger}
+          frozenContextHash={signingRequest.frozenContextHash}
+          hostFunctionXdr={signingRequest.hostFunctionXdr}
+          invocationSummary={signingRequest.invocationSummary}
+          entries={signingRequest.entries}
+          sessions={signingRequest.sessions}
+          assembleAuthorization={fallbackAssembleAuthorization}
+          onRefreshRequest={refresh}
+          onUnauthorized={onUnauthorized}
+        />
+      </SlideOverDrawer>
+
       <div className="detail-workspace-grid">
         <div className="detail-main-column">
           {activeTab === "overview" ? (
             <>
+              <div className="detail-overview-toolbar">
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => setIsXdrDrawerOpen(true)}
+                >
+                  Inspect Full XDR
+                </button>
+              </div>
+
               <SignerProgressList
                 requiredThreshold={signingRequest.requiredThreshold}
                 verifiedSignatureCount={signingRequest.verifiedSignatureCount}
@@ -688,6 +750,22 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
                 </div>
               ))}
             </section>
+            <AuthEntryInspector
+              signingRequestId={signingRequest.id}
+              status={signingRequest.status}
+              requiredThreshold={signingRequest.requiredThreshold}
+              verifiedSignatureCount={signingRequest.verifiedSignatureCount}
+              minExpirationLedger={signingRequest.minExpirationLedger}
+              rpcLatestLedger={rpcLatestLedger}
+              frozenContextHash={signingRequest.frozenContextHash}
+              hostFunctionXdr={signingRequest.hostFunctionXdr}
+              invocationSummary={signingRequest.invocationSummary}
+              entries={signingRequest.entries}
+              sessions={signingRequest.sessions}
+              assembleAuthorization={fallbackAssembleAuthorization}
+              onRefreshRequest={refresh}
+              onUnauthorized={onUnauthorized}
+            />
           )}
         </div>
 
@@ -905,6 +983,11 @@ const DETAIL_PAGE_STYLES = `
   flex-direction: column;
   gap: var(--space-5);
   min-width: 0;
+}
+
+.detail-overview-toolbar {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .detail-rail-card {
