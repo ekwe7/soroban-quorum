@@ -47,6 +47,34 @@ export interface SmartAccountDto {
   updatedAt: string;
 }
 
+export interface SmartAccountRequestCountsDto {
+  open: number;
+  ready: number;
+  submitted: number;
+}
+
+export interface SmartAccountWasmInspectionDto {
+  liveWasmHash: string | null;
+  inferredScheme: AuthDigestScheme | null;
+  driftDetected: boolean;
+  evaluation: {
+    shouldUpdateAccount: boolean;
+    isInitialWasmBaseline: boolean;
+    wasmHashChanged: boolean;
+    knownSchemeChanged: boolean;
+    upgradedToUnknownWasm: boolean;
+    overrideRequiresReconfirmation: boolean;
+    shouldInvalidateOpenRequests: boolean;
+    invalidationReason: string | null;
+    nextAuthDigestScheme: AuthDigestScheme;
+  };
+}
+
+export interface SmartAccountDetailDto extends SmartAccountDto {
+  requestCounts: SmartAccountRequestCountsDto;
+  wasmInspection?: SmartAccountWasmInspectionDto;
+}
+
 export interface SigningRequestSummaryDto {
   id: string;
   smartAccountId: string;

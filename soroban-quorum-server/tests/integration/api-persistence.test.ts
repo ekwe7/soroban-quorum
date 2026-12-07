@@ -4006,4 +4006,151 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("returns SmartAccount detail with requestCounts and read-only live WASM drift inspection via GET /v1/smart-accounts/:id", async () => {
+    let liveInspectionHash = V08_WASM_HASH;
+    let liveInspectionScheme: "legacy-concat" | "preimage-v1" | null = "preimage-v1";
+    const rpcClient = createRpcHarness();
+    rpcClient.getContractWasmHash = async () => ({
+      wasmHashHex: liveInspectionHash,
+      inferredScheme: liveInspectionScheme,
+    });
+
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    // 1. 400 on non-UUID :id, 400 on invalid inspectWasm, and 404 on unknown UUID
+    const invalidIdRes = await application.inject({
+      method: "GET",
+      url: "/v1/smart-accounts/not-a-uuid",
+    });
+    expect(invalidIdRes.statusCode).toBe(400);
+    expect(invalidIdRes.json().error.code).toBe("VALIDATION_ERROR");
+
+    const invalidQueryRes = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${crypto.randomUUID()}?inspectWasm=maybe`,
+    });
+    expect(invalidQueryRes.statusCode).toBe(400);
+    expect(invalidQueryRes.json().error.code).toBe("VALIDATION_ERROR");
+
+    const notFoundRes = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${crypto.randomUUID()}`,
+    });
+    expect(notFoundRes.statusCode).toBe(404);
+    expect(notFoundRes.json().error.code).toBe("NOT_FOUND");
+
+    // 2. Register SmartAccount and create 1 OPEN and 1 READY signing request
+    const accountRes = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Detail Inspection Vault" },
+    });
+    expect(accountRes.statusCode).toBe(201);
+    const smartAccount = accountRes.json();
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+
+    const createReq = async (title: string, expirationLedger: number) => {
+      const res = await application.inject({
+        method: "POST",
+        url: "/v1/signing-requests",
+        payload: {
+          smartAccountId: smartAccount.id,
+          title,
+          requiredThreshold: 1,
+          contextRuleIds: [0],
+          simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, expirationLedger, "transfer"),
+          participants: [
+            {
+              signerType: "ED25519_EXTERNAL",
+              verifierAddress: ED25519_VERIFIER_C,
+              publicKeyHex: ed25519PublicKeyHex,
+            },
+          ],
+        },
+      });
+      expect(res.statusCode).toBe(201);
+      return res.json();
+    };
+
+    const openRequest = await createReq("Open Request", 101_000);
+    const readyRequest = await createReq("Ready Request", 101_001);
+
+    const readyDigest = Buffer.from(readyRequest.entries[0].authDigestHex, "hex");
+    const signRes = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${readyRequest.id}/signatures`,
+      payload: {
+        signerType: "ED25519_EXTERNAL",
+        sessionId: readyRequest.sessions[0].id,
+        expectedFrozenContextHash: readyRequest.frozenContextHash,
+        verifierAddress: ED25519_VERIFIER_C,
+        publicKeyHex: ed25519PublicKeyHex,
+        signatureHex: Buffer.from(ed25519Keypair.sign(readyDigest)).toString("hex"),
+      },
+    });
+    expect(signRes.statusCode).toBe(200);
+
+    // 3. Default GET /v1/smart-accounts/:id returns requestCounts without wasmInspection
+    const detailRes = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${smartAccount.id}`,
+    });
+    expect(detailRes.statusCode).toBe(200);
+    const detailBody = detailRes.json();
+    expect(detailBody.id).toBe(smartAccount.id);
+    expect(detailBody.requestCounts).toEqual({ open: 1, ready: 1, submitted: 0 });
+    expect(detailBody.wasmInspection).toBeUndefined();
+
+    // 4. ?inspectWasm=true reports driftDetected=false when live WASM matches stored hash
+    const cleanInspectRes = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${smartAccount.id}?inspectWasm=true`,
+    });
+    expect(cleanInspectRes.statusCode).toBe(200);
+    expect(cleanInspectRes.json().wasmInspection).toMatchObject({
+      liveWasmHash: V08_WASM_HASH,
+      inferredScheme: "preimage-v1",
+      driftDetected: false,
+    });
+
+    // 5. Simulate on-chain upgrade to unknown WASM -> driftDetected=true without DB mutation
+    const upgradedUnknownWasm = "f".repeat(64);
+    liveInspectionHash = upgradedUnknownWasm;
+    liveInspectionScheme = null;
+
+    const driftInspectRes = await application.inject({
+      method: "GET",
+      url: `/v1/smart-accounts/${smartAccount.id}?inspectWasm=true`,
+    });
+    expect(driftInspectRes.statusCode).toBe(200);
+    expect(driftInspectRes.json().wasmInspection).toMatchObject({
+      liveWasmHash: upgradedUnknownWasm,
+      inferredScheme: null,
+      driftDetected: true,
+      evaluation: {
+        wasmHashChanged: true,
+        upgradedToUnknownWasm: true,
+        shouldInvalidateOpenRequests: true,
+        invalidationReason: "UNKNOWN_WASM_UPGRADE",
+      },
+    });
+
+    // Stored smartAccount and OPEN/READY requests remain untouched by read-only inspection
+    const [storedAccount] = await conn.db
+      .select()
+      .from(smartAccounts)
+      .where(eq(smartAccounts.id, smartAccount.id));
+    expect(storedAccount?.currentWasmHash).toBe(V08_WASM_HASH);
+
+    const openReqAfter = await application.inject({
+      method: "GET",
+      url: `/v1/signing-requests/${openRequest.id}`,
+    });
+    expect(openReqAfter.json().status).toBe("OPEN");
+
+    await application.close();
+  });
 });
