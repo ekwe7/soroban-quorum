@@ -23,6 +23,11 @@ export function useDialogFocus(options: {
 }): void {
   const { isOpen, preventClose, onClose, dialogRef } = options;
   const previousActiveElementRef = useRef<HTMLElement | null>(null);
+  const preventCloseRef = useRef(preventClose);
+  const onCloseRef = useRef(onClose);
+
+  preventCloseRef.current = preventClose;
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!isOpen) {
@@ -41,9 +46,9 @@ export function useDialogFocus(options: {
 
     function handleKeyDown(keyboardEvent: KeyboardEvent) {
       if (keyboardEvent.key === "Escape") {
-        if (!preventClose) {
+        if (!preventCloseRef.current) {
           keyboardEvent.preventDefault();
-          onClose();
+          onCloseRef.current();
         }
         return;
       }
@@ -80,5 +85,5 @@ export function useDialogFocus(options: {
       window.removeEventListener("keydown", handleKeyDown);
       previousActiveElementRef.current?.focus();
     };
-  }, [dialogRef, isOpen, onClose, preventClose]);
+  }, [dialogRef, isOpen]);
 }
