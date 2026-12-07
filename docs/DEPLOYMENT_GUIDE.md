@@ -56,13 +56,33 @@ cp .env.example .env
 pnpm install
 pnpm build
 ```
-Output static bundle lands in `soroban-quorum-client/dist/` (`index.html` + `assets/*`) for Nginx/Caddy/reverse-proxy serving, or run `pnpm dev` / `pnpm preview` locally. *(Note: No Dockerfiles exist yet for server or client containers in Phase 1.)*
+Output static bundle lands in `soroban-quorum-client/dist/` (`index.html` + `assets/*`) for Nginx/Caddy/reverse-proxy serving, or run `pnpm dev` / `pnpm preview` locally.
+
+### 3.4 Production Containerized Deployment (`infrastructure/docker-compose.prod.yml`)
+Production `Dockerfile`s (`infrastructure/Dockerfile.server`, `infrastructure/Dockerfile.client`), Caddy HTTPS reverse-proxy (`infrastructure/caddy/Caddyfile`), and nginx static client config (`infrastructure/nginx/client.conf`) are provided for single-host Compose deployments:
+```bash
+# Set POSTGRES_PASSWORD, OPERATOR_API_TOKEN (>=16 chars), QUORUM_DOMAIN, CORS_ORIGIN,
+# WEBAUTHN_RP_ID, and WEBAUTHN_ALLOWED_ORIGINS in your environment or .env, then:
+docker compose -f infrastructure/docker-compose.prod.yml up -d --build
+```
+- `migrate` acquires the PostgreSQL migration advisory lock (`pg_advisory_lock`) and exits `0` before `api` and `worker` start.
+- `caddy` terminates HTTPS/TLS and proxies `/v1/*`, `/health`, and `/ready` to `api:3001` with `TRUST_PROXY=1`.
+- `worker` writes an atomic heartbeat to `/tmp/soroban-quorum-worker.heartbeat` verified by its Docker `HEALTHCHECK`.
+
+### 3.5 PostgreSQL Backup & Restore
+```bash
+# Create checksummed custom-format backup:
+POSTGRES_CONTAINER=soroban-quorum-postgres ./infrastructure/scripts/backup-postgres.sh ./backups
+
+# Verify SHA-256 and restore:
+POSTGRES_CONTAINER=soroban-quorum-postgres ./infrastructure/scripts/restore-postgres.sh ./backups/soroban_quorum_<timestamp>.dump
+```
 
 ---
 
 ## 4. Production Hardening Requirements (Mandatory Self-Hosting Checklist)
 
-1. **Network Access Control ([OPD-01](./OPEN_PRODUCT_DECISIONS.md#opd-01--authentication-access-control-and-audit-attribution)):** Because Phase 1 API routes have **zero built-in authentication**, NEVER expose port `3001` directly to the public internet without an authenticating VPN, private LAN, or OIDC/mTLS reverse proxy in front of `soroban-quorum-server`.
+1. **Network Access Control ([OPD-01](./OPEN_PRODUCT_DECISIONS.md#opd-01--authentication-access-control-and-audit-attribution)):** Always configure `OPERATOR_API_TOKEN` (`>=16` characters) in `NODE_ENV=production` (or explicitly opt into `ALLOW_UNAUTHENTICATED_PROXY_MODE=true` only behind an authenticating VPN/OIDC/mTLS proxy that strips/sets `x-quorum-actor`), and set `TRUST_PROXY` to your trusted proxy hop count or CIDR (`1` behind Caddy).
 2. **HTTPS / TLS Termination for WebAuthn:** Browser `navigator.credentials.get` requires a secure context (`https://`, or `http://localhost` during local testing). Set `WEBAUTHN_RP_ID`, `WEBAUTHN_ALLOWED_ORIGINS`, and `CORS_ORIGIN` to the exact TLS origin.
 3. **Database Isolation:** Bind PostgreSQL port `5437` strictly to `127.0.0.1` or an internal bridge network; rotate default `quorum_dev_password`.
 4. **Backup & External Audit Anchoring:** Back up `soroban_quorum_pgdata` regularly and periodically archive the latest `audit_events` `event_hash` off-host so retroactive Postgres superuser tampering is detectable.

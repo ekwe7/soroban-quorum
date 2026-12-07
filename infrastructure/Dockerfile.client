@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1
+
+FROM node:22-alpine AS builder
+WORKDIR /app
+
+ARG VITE_API_BASE_URL=
+ENV VITE_API_BASE_URL=${VITE_API_BASE_URL}
+
+RUN corepack enable && corepack prepare pnpm@9.15.4 --activate
+
+COPY soroban-quorum-client/package.json soroban-quorum-client/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY soroban-quorum-client/index.html soroban-quorum-client/tsconfig.json soroban-quorum-client/vite.config.ts ./
+COPY soroban-quorum-client/src ./src
+RUN pnpm build
+
+FROM nginx:1.27-alpine AS runner
+
+COPY infrastructure/nginx/client.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/dist /usr/share/nginx/html
+
+EXPOSE 8080
+
+HEALTHCHECK --interval=15s --timeout=5s --start-period=5s --retries=3 \
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1
