@@ -18,6 +18,36 @@ export function AppRoutes() {
         <Route path="/accounts/:accountId" element={<SmartAccountDetailPage />} />
         <Route path="/requests" element={<SigningRequestsPage />} />
         <Route
+          path="/accounts"
+          element={
+            <RoutePlaceholder
+              routeId="accounts-list"
+              title="Smart Accounts"
+              description="Registered Soroban SmartAccount contracts, WASM hashes, and auth digest schemes."
+            />
+          }
+        />
+        <Route
+          path="/accounts/:accountId"
+          element={
+            <RoutePlaceholder
+              routeId="account-detail"
+              title="Smart Account Detail"
+              description="Contract metadata, digest scheme diagnostics, and associated signing requests."
+            />
+          }
+        />
+        <Route
+          path="/requests"
+          element={
+            <RoutePlaceholder
+              routeId="requests-list"
+              title="Signing Requests"
+              description="Operational queue of multi-party authorization requests across lifecycle states."
+            />
+          }
+        />
+        <Route
           path="/requests/new"
           element={
             <RoutePlaceholder
