@@ -440,12 +440,42 @@ describe("ParticipantRowBuilder duplicate fingerprint detection", () => {
     });
     await user.click(participant2PubKeyInput);
     await user.paste(VALID_ED25519_HEX);
+    // Fill both rows with identical data to trigger the duplicate state
+    const participant1Row = screen.getByRole("group", { name: "Participant 1" });
+    const participant2Row = screen.getByRole("group", { name: "Participant 2" });
+
+    await user.type(
+      within(participant1Row).getByRole("textbox", { name: "Verifier Contract Address (C...)" }),
+      VALID_CONTRACT_ID_ALPHA,
+    );
+    await user.type(
+      within(participant1Row).getByRole("textbox", {
+        name: "Ed25519 Public Key (64 Hex Characters)",
+      }),
+      VALID_ED25519_HEX,
+    );
+
+    await user.type(
+      within(participant2Row).getByRole("textbox", { name: "Verifier Contract Address (C...)" }),
+      VALID_CONTRACT_ID_ALPHA,
+    );
+    await user.type(
+      within(participant2Row).getByRole("textbox", {
+        name: "Ed25519 Public Key (64 Hex Characters)",
+      }),
+      VALID_ED25519_HEX,
+    );
 
     expect(screen.getByText(/Duplicate signer fingerprint detected/i)).toBeInTheDocument();
 
     // Now change participant 2's verifier to a different contract ID
     await user.tripleClick(participant2VerifierInput);
     await user.paste(VALID_CONTRACT_ID_BETA);
+    const participant2VerifierInput = within(participant2Row).getByRole("textbox", {
+      name: "Verifier Contract Address (C...)",
+    });
+    await user.tripleClick(participant2VerifierInput);
+    await user.type(participant2VerifierInput, VALID_CONTRACT_ID_BETA);
 
     expect(screen.queryByText(/Duplicate signer fingerprint detected/i)).not.toBeInTheDocument();
   });
