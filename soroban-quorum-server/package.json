@@ -23,7 +23,7 @@
     "start:worker": "node dist/worker.js",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit",
-    "test:integration": "vitest run tests/integration/api-persistence.test.ts tests/integration/api-contracts.test.ts tests/integration/api-day3-operations.test.ts",
+    "test:integration": "vitest run tests/integration/api-persistence.test.ts tests/integration/api-contracts.test.ts tests/integration/api-day3-operations.test.ts tests/integration/api-day4-resilience.test.ts",
     "test:testnet": "RUN_TESTNET_TESTS=1 vitest run tests/integration/testnet-experiments.test.ts"
   },
   "dependencies": {
