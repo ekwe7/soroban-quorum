@@ -27,6 +27,16 @@ export function AppRoutes() {
         <Route path="/requests/:requestId" element={<SigningRequestDetailPage />} />
         <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route path="/requests/:requestId/execute" element={<RequestExecutePage />} />
+        <Route
+          path="/requests/:requestId/audit"
+          element={
+            <RoutePlaceholder
+              routeId="request-audit"
+              title="Audit Trail & Integrity Chain"
+              description="Chronological SHA-256 hash-chained audit events and integrity verification."
+            />
+          }
+        />
         <Route path="/requests/:requestId/audit" element={<AuditTrailPage />} />
         <Route
           path="/settings"
