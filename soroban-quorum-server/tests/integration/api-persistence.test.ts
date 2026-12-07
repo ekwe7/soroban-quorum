@@ -4153,4 +4153,137 @@ describe("API + PostgreSQL Co-Signing Vertical Slice Integration", () => {
 
     await application.close();
   });
+
+  it("queries global audit events via GET /v1/audit with multi-entity filtering, pagination, 400 validation, and chainValid detection", async () => {
+    const rpcClient = createRpcHarness();
+    const application = await buildApp({ config: cfg, db: conn.db, rpcClient });
+
+    // 1. Invalid query parameter validation (400 VALIDATION_ERROR)
+    for (const invalidUrl of [
+      "/v1/audit?limit=0",
+      "/v1/audit?limit=201",
+      "/v1/audit?offset=-1",
+      "/v1/audit?entityId=not-a-uuid",
+      "/v1/audit?entityType=UNKNOWN_ENTITY",
+    ]) {
+      const invalidRes = await application.inject({ method: "GET", url: invalidUrl });
+      expect(invalidRes.statusCode).toBe(400);
+      expect(invalidRes.json().error.code).toBe("VALIDATION_ERROR");
+    }
+
+    // 2. Seed SMART_ACCOUNT, SIGNING_REQUEST, and SIGNING_SESSION events across actors
+    const accountRes = await application.inject({
+      method: "POST",
+      url: "/v1/smart-accounts",
+      headers: { "x-quorum-actor": "audit-admin-1" },
+      payload: { contractId: SAMPLE_ACCOUNT_C, label: "Global Audit Vault" },
+    });
+    expect(accountRes.statusCode).toBe(201);
+    const smartAccount = accountRes.json();
+
+    const patchRes = await application.inject({
+      method: "PATCH",
+      url: `/v1/smart-accounts/${smartAccount.id}`,
+      headers: { "x-quorum-actor": "audit-admin-2" },
+      payload: { label: "Global Audit Vault v2" },
+    });
+    expect(patchRes.statusCode).toBe(200);
+
+    const ed25519Keypair = Keypair.random();
+    const ed25519PublicKeyHex = Buffer.from(ed25519Keypair.rawPublicKey()).toString("hex");
+    const createReqRes = await application.inject({
+      method: "POST",
+      url: "/v1/signing-requests",
+      headers: { "x-quorum-actor": "audit-requester" },
+      payload: {
+        smartAccountId: smartAccount.id,
+        title: "Global Audit Request",
+        requiredThreshold: 1,
+        contextRuleIds: [0],
+        simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 101_000, "transfer"),
+        participants: [
+          {
+            signerType: "ED25519_EXTERNAL",
+            verifierAddress: ED25519_VERIFIER_C,
+            publicKeyHex: ed25519PublicKeyHex,
+          },
+        ],
+      },
+    });
+    expect(createReqRes.statusCode).toBe(201);
+    const signingRequest = createReqRes.json();
+    const sessionId = signingRequest.sessions[0].id as string;
+
+    const closeSessionRes = await application.inject({
+      method: "POST",
+      url: `/v1/signing-requests/${signingRequest.id}/sessions/${sessionId}/close`,
+      headers: { "x-quorum-actor": "audit-security-ops" },
+      payload: { reason: "Revoked during audit test" },
+    });
+    expect(closeSessionRes.statusCode).toBe(200);
+
+    // 3. Global feed returns reverse-chronological events with chainValid=true and pagination
+    const page1Res = await application.inject({
+      method: "GET",
+      url: "/v1/audit?limit=2&offset=0",
+    });
+    expect(page1Res.statusCode).toBe(200);
+    const page1Body = page1Res.json();
+    expect(page1Body.chainValid).toBe(true);
+    expect(page1Body.total).toBeGreaterThanOrEqual(4);
+    expect(page1Body.limit).toBe(2);
+    expect(page1Body.offset).toBe(0);
+    expect(page1Body.events).toHaveLength(2);
+    expect(page1Body.events[0].seq).toBeGreaterThan(page1Body.events[1].seq);
+
+    const page2Res = await application.inject({
+      method: "GET",
+      url: "/v1/audit?limit=2&offset=2",
+    });
+    expect(page2Res.statusCode).toBe(200);
+    const page2Body = page2Res.json();
+    expect(page2Body.events).toHaveLength(2);
+    expect(page1Body.events[1].seq).toBeGreaterThan(page2Body.events[0].seq);
+
+    // 4. Filter by entityType, entityId, eventType, and actor
+    const smartAccountEventsRes = await application.inject({
+      method: "GET",
+      url: `/v1/audit?entityType=SMART_ACCOUNT&entityId=${smartAccount.id}`,
+    });
+    expect(smartAccountEventsRes.statusCode).toBe(200);
+    const smartAccountEventsBody = smartAccountEventsRes.json();
+    expect(smartAccountEventsBody.total).toBe(2);
+    expect(smartAccountEventsBody.events.map((e: { eventType: string }) => e.eventType)).toEqual([
+      "SMART_ACCOUNT_UPDATED",
+      "SMART_ACCOUNT_REGISTERED",
+    ]);
+
+    const sessionClosedRes = await application.inject({
+      method: "GET",
+      url: `/v1/audit?entityType=SIGNING_SESSION&entityId=${sessionId}&eventType=SIGNING_SESSION_CLOSED&actor=operator`,
+    });
+    expect(sessionClosedRes.statusCode).toBe(200);
+    expect(sessionClosedRes.json().total).toBe(1);
+    expect(sessionClosedRes.json().events[0]).toMatchObject({
+      entityType: "SIGNING_SESSION",
+      entityId: sessionId,
+      eventType: "SIGNING_SESSION_CLOSED",
+      actor: "operator",
+    });
+
+    // 5. Tampering an audit row flips chainValid to false
+    await conn.db
+      .update(auditEvents)
+      .set({ actor: "tampered-actor" })
+      .where(eq(auditEvents.entityId, sessionId));
+
+    const tamperedRes = await application.inject({
+      method: "GET",
+      url: "/v1/audit?limit=5&offset=0",
+    });
+    expect(tamperedRes.statusCode).toBe(200);
+    expect(tamperedRes.json().chainValid).toBe(false);
+
+    await application.close();
+  });
 });
