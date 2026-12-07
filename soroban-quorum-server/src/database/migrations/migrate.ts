@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { loadConfig } from "../../config/index.js";
 
+const MIGRATION_ADVISORY_LOCK_ID = 77441122;
+
 function resolveMigrationsDir(): string {
   const thisDir = path.dirname(fileURLToPath(import.meta.url));
   const direct = thisDir;
@@ -29,6 +31,7 @@ export async function runMigrations(databaseUrl: string): Promise<string[]> {
   const applied: string[] = [];
 
   try {
+    await client.query("SELECT pg_advisory_lock($1)", [MIGRATION_ADVISORY_LOCK_ID]);
     await client.query(`
       CREATE TABLE IF NOT EXISTS _quorum_migrations (
         filename TEXT PRIMARY KEY,
@@ -58,6 +61,9 @@ export async function runMigrations(databaseUrl: string): Promise<string[]> {
     }
     return applied;
   } finally {
+    await client
+      .query("SELECT pg_advisory_unlock($1)", [MIGRATION_ADVISORY_LOCK_ID])
+      .catch(() => {});
     await client.end();
   }
 }

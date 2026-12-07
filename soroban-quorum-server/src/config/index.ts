@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { config as loadDotenv } from "dotenv";
@@ -32,6 +34,80 @@ export function parseCommaSeparatedList(rawValue: string): string[] {
     uniqueValues.push(trimmedEntry);
   }
   return uniqueValues;
+}
+
+function isValidIpOrCidr(candidate: string): boolean {
+  const slashIdx = candidate.indexOf("/");
+  if (slashIdx === -1) {
+    return net.isIP(candidate) !== 0;
+  }
+  if (candidate.indexOf("/", slashIdx + 1) !== -1) {
+    return false;
+  }
+  const ipPart = candidate.slice(0, slashIdx);
+  const prefixPart = candidate.slice(slashIdx + 1);
+  if (!/^\d+$/.test(prefixPart)) {
+    return false;
+  }
+  const ipVersion = net.isIP(ipPart);
+  if (ipVersion === 0) {
+    return false;
+  }
+  const prefix = Number(prefixPart);
+  return ipVersion === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
+}
+
+export type TrustProxySetting = false | string[] | ((address: string, hop: number) => boolean);
+
+/**
+ * Parses and validates `TRUST_PROXY` using Fastify 5's supported proxy-trust semantics:
+ * - `"false"` (default): do not trust forwarded headers
+ * - positive integer string (e.g. `"1"`): trust up to N proxy hops via `TrustProxyFunction`
+ * - comma-separated IP/CIDR list (e.g. `"127.0.0.1,10.0.0.0/8"`): passed to Fastify `proxy-addr`
+ * Rejects `"true"` (blind trust) and malformed/negative/fractional values.
+ */
+export function parseTrustProxySetting(rawValue: string): {
+  trustProxy: TrustProxySetting;
+  trustProxySummary: string | false;
+} {
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0 || trimmed.toLowerCase() === "false") {
+    return { trustProxy: false, trustProxySummary: false };
+  }
+  if (trimmed.toLowerCase() === "true") {
+    throw new Error(
+      'Invalid TRUST_PROXY value "true": blind trustProxy=true is disallowed; specify trusted proxy IPs/CIDRs or a positive hop-count',
+    );
+  }
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const hopCount = Number(trimmed);
+    if (!Number.isInteger(hopCount) || hopCount < 1) {
+      throw new Error(
+        `Invalid TRUST_PROXY hop-count "${trimmed}": expected a positive integer >= 1`,
+      );
+    }
+    return {
+      trustProxy: (_address: string, hop: number) => hop < hopCount,
+      trustProxySummary: `hops:${hopCount}`,
+    };
+  }
+
+  const rawSegments = trimmed.split(",");
+  if (rawSegments.some((segment) => segment.trim().length === 0)) {
+    throw new Error(`Invalid TRUST_PROXY list "${trimmed}": empty entries are not allowed`);
+  }
+  const entries = parseCommaSeparatedList(trimmed);
+  for (const entry of entries) {
+    if (!isValidIpOrCidr(entry)) {
+      throw new Error(
+        `Invalid TRUST_PROXY entry "${entry}": expected a valid IPv4/IPv6 address or CIDR range`,
+      );
+    }
+  }
+  return {
+    trustProxy: entries,
+    trustProxySummary: entries.join(","),
+  };
 }
 
 function isValidHttpOrigin(originCandidate: string): boolean {
@@ -72,10 +148,19 @@ const envSchema = z
       .optional()
       .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
     WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
+    WORKER_HEARTBEAT_FILE: z
+      .string()
+      .optional()
+      .transform((v) =>
+        v && v.trim().length > 0
+          ? v.trim()
+          : path.join(os.tmpdir(), "soroban-quorum-worker.heartbeat"),
+      ),
     OUTBOUND_HTTP_TIMEOUT_MS: z.coerce.number().int().min(1000).max(60000).default(15000),
     BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(10_485_760).default(1_048_576),
     RATE_LIMIT_MAX: z.coerce.number().int().min(0).max(100_000).default(120),
     RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).max(3_600_000).default(60_000),
+    TRUST_PROXY: z.string().default("false"),
     WORKER_RUN_ONCE: z
       .enum(["true", "false"])
       .default("false")
@@ -121,6 +206,17 @@ const envSchema = z
       }
     }
 
+    try {
+      parseTrustProxySetting(parsedEnvironment.TRUST_PROXY);
+    } catch (trustProxyError) {
+      refinementContext.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["TRUST_PROXY"],
+        message:
+          trustProxyError instanceof Error ? trustProxyError.message : String(trustProxyError),
+      });
+    }
+
     if (
       parsedEnvironment.NODE_ENV === "production" &&
       !parsedEnvironment.OPERATOR_API_TOKEN &&
@@ -150,10 +246,13 @@ export interface QuorumConfig {
   relayerUrl?: string;
   relayerApiKey?: string;
   workerPollIntervalMs: number;
+  workerHeartbeatFile: string;
   outboundHttpTimeoutMs: number;
   bodyLimitBytes: number;
   rateLimitMax: number;
   rateLimitWindowMs: number;
+  trustProxy: TrustProxySetting;
+  trustProxySummary: string | false;
   workerRunOnce: boolean;
   operatorApiToken?: string;
   allowUnauthenticatedProxyMode: boolean;
@@ -174,6 +273,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   const raw = parsed.data;
   const corsOrigins = parseCommaSeparatedList(raw.CORS_ORIGIN);
   const allowedOrigins = parseCommaSeparatedList(raw.WEBAUTHN_ALLOWED_ORIGINS);
+  const parsedTrustProxy = parseTrustProxySetting(raw.TRUST_PROXY);
 
   return {
     nodeEnv: raw.NODE_ENV,
@@ -190,10 +290,13 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     relayerUrl: raw.RELAYER_URL,
     relayerApiKey: raw.RELAYER_API_KEY,
     workerPollIntervalMs: raw.WORKER_POLL_INTERVAL_MS,
+    workerHeartbeatFile: raw.WORKER_HEARTBEAT_FILE,
     outboundHttpTimeoutMs: raw.OUTBOUND_HTTP_TIMEOUT_MS,
     bodyLimitBytes: raw.BODY_LIMIT_BYTES,
     rateLimitMax: raw.RATE_LIMIT_MAX,
     rateLimitWindowMs: raw.RATE_LIMIT_WINDOW_MS,
+    trustProxy: parsedTrustProxy.trustProxy,
+    trustProxySummary: parsedTrustProxy.trustProxySummary,
     workerRunOnce: raw.WORKER_RUN_ONCE,
     operatorApiToken: raw.OPERATOR_API_TOKEN,
     allowUnauthenticatedProxyMode: raw.ALLOW_UNAUTHENTICATED_PROXY_MODE,
@@ -230,6 +333,7 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     bodyLimitBytes: config.bodyLimitBytes,
     rateLimitMax: config.rateLimitMax,
     rateLimitWindowMs: config.rateLimitWindowMs,
+    trustProxy: config.trustProxySummary,
     workerRunOnce: config.workerRunOnce,
     operatorAuthConfigured: Boolean(config.operatorApiToken),
     allowUnauthenticatedProxyMode: config.allowUnauthenticatedProxyMode,

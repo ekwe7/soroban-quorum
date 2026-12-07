@@ -23,6 +23,7 @@ export interface BuildAppOptions {
 export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> {
   const app = Fastify({
     bodyLimit: opts.config.bodyLimitBytes,
+    trustProxy: opts.config.trustProxy,
     logger: {
       level: opts.config.logLevel,
       redact: ["req.headers.authorization", "res.headers.set-cookie"],

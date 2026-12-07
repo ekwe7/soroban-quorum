@@ -1,11 +1,16 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import { buildApp } from "../../src/app.js";
 import {
   loadConfig,
   parseCommaSeparatedList,
+  parseTrustProxySetting,
   redactConfigForLogs,
 } from "../../src/config/index.js";
+import { isWorkerHeartbeatHealthy, writeWorkerHeartbeat } from "../../src/worker.js";
 import type { QuorumDb } from "../../src/database/index.js";
 import { StellarRpcClient } from "../../src/integrations/stellar/index.js";
 import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
@@ -577,6 +582,163 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       }
     } finally {
       await app.close();
+    }
+  });
+
+  it("parses and validates TRUST_PROXY defaults, hop counts, and IP/CIDR allowlists safely", () => {
+    const defaultCfg = loadConfig({ NODE_ENV: "development" });
+    expect(defaultCfg.trustProxy).toBe(false);
+    expect(defaultCfg.trustProxySummary).toBe(false);
+    expect(redactConfigForLogs(defaultCfg).trustProxy).toBe(false);
+
+    const hopCfg = loadConfig({ NODE_ENV: "development", TRUST_PROXY: "1" });
+    expect(hopCfg.trustProxySummary).toBe("hops:1");
+    expect(typeof hopCfg.trustProxy).toBe("function");
+    if (typeof hopCfg.trustProxy === "function") {
+      expect(hopCfg.trustProxy("127.0.0.1", 0)).toBe(true);
+      expect(hopCfg.trustProxy("1.2.3.4", 1)).toBe(false);
+    }
+
+    const cidrCfg = loadConfig({
+      NODE_ENV: "development",
+      TRUST_PROXY: "127.0.0.1, 10.0.0.0/8, ::1",
+    });
+    expect(cidrCfg.trustProxy).toEqual(["127.0.0.1", "10.0.0.0/8", "::1"]);
+    expect(cidrCfg.trustProxySummary).toBe("127.0.0.1,10.0.0.0/8,::1");
+
+    for (const invalidValue of [
+      "true",
+      "0",
+      "-1",
+      "1.5",
+      "999.999.999.999",
+      "10.0.0.0/33",
+      "127.0.0.1,",
+      "not-an-ip",
+    ]) {
+      expect(() => parseTrustProxySetting(invalidValue)).toThrow(/TRUST_PROXY/);
+      expect(() => loadConfig({ NODE_ENV: "development", TRUST_PROXY: invalidValue })).toThrow(
+        /TRUST_PROXY/,
+      );
+    }
+  });
+
+  it("enforces TRUST_PROXY per-IP rate-limit isolation and rejects untrusted X-Forwarded-For spoofing", async () => {
+    // 1. Default trustProxy=false ignores X-Forwarded-For: different headers share socket IP bucket
+    const defaultApp = await buildApp({
+      config: {
+        ...loadConfig({ NODE_ENV: "development" }),
+        rateLimitMax: 1,
+        rateLimitWindowMs: 60_000,
+      },
+      db: {} as QuorumDb,
+      rpcClient: {} as StellarRpcClient,
+    });
+    try {
+      const r1 = await defaultApp.inject({
+        method: "GET",
+        url: "/v1/config",
+        headers: { "x-forwarded-for": "203.0.113.10" },
+      });
+      expect(r1.statusCode).toBe(200);
+      const r2 = await defaultApp.inject({
+        method: "GET",
+        url: "/v1/config",
+        headers: { "x-forwarded-for": "203.0.113.11" },
+      });
+      expect(r2.statusCode).toBe(429);
+    } finally {
+      await defaultApp.close();
+    }
+
+    // 2. Trusted proxy CIDR (127.0.0.1) isolates buckets by X-Forwarded-For client IP
+    const trustedProxyApp = await buildApp({
+      config: {
+        ...loadConfig({ NODE_ENV: "development", TRUST_PROXY: "127.0.0.1" }),
+        rateLimitMax: 1,
+        rateLimitWindowMs: 60_000,
+      },
+      db: {} as QuorumDb,
+      rpcClient: {} as StellarRpcClient,
+    });
+    try {
+      expect(
+        (
+          await trustedProxyApp.inject({
+            method: "GET",
+            url: "/v1/config",
+            headers: { "x-forwarded-for": "203.0.113.10" },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await trustedProxyApp.inject({
+            method: "GET",
+            url: "/v1/config",
+            headers: { "x-forwarded-for": "203.0.113.11" },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await trustedProxyApp.inject({
+            method: "GET",
+            url: "/v1/config",
+            headers: { "x-forwarded-for": "203.0.113.10" },
+          })
+        ).statusCode,
+      ).toBe(429);
+    } finally {
+      await trustedProxyApp.close();
+    }
+
+    // 3. Untrusted CIDR (10.0.0.0/8) does NOT trust 127.0.0.1 inject socket -> spoofing blocked
+    const untrustedPeerApp = await buildApp({
+      config: {
+        ...loadConfig({ NODE_ENV: "development", TRUST_PROXY: "10.0.0.0/8" }),
+        rateLimitMax: 1,
+        rateLimitWindowMs: 60_000,
+      },
+      db: {} as QuorumDb,
+      rpcClient: {} as StellarRpcClient,
+    });
+    try {
+      expect(
+        (
+          await untrustedPeerApp.inject({
+            method: "GET",
+            url: "/v1/config",
+            headers: { "x-forwarded-for": "203.0.113.20" },
+          })
+        ).statusCode,
+      ).toBe(200);
+      expect(
+        (
+          await untrustedPeerApp.inject({
+            method: "GET",
+            url: "/v1/config",
+            headers: { "x-forwarded-for": "203.0.113.21" },
+          })
+        ).statusCode,
+      ).toBe(429);
+    } finally {
+      await untrustedPeerApp.close();
+    }
+  });
+
+  it("writes and validates worker heartbeat liveness files across fresh and stale timestamps", async () => {
+    const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "sq-hb-"));
+    const hbFile = path.join(tempDir, "worker.heartbeat");
+    try {
+      expect(await isWorkerHeartbeatHealthy(hbFile, 15_000)).toBe(false);
+
+      const now = new Date("2026-12-07T18:00:00.000Z");
+      await writeWorkerHeartbeat(hbFile, "ok", now);
+      expect(await isWorkerHeartbeatHealthy(hbFile, 15_000, now.getTime() + 5_000)).toBe(true);
+      expect(await isWorkerHeartbeatHealthy(hbFile, 15_000, now.getTime() + 20_000)).toBe(false);
+    } finally {
+      await fs.promises.rm(tempDir, { recursive: true, force: true });
     }
   });
 });

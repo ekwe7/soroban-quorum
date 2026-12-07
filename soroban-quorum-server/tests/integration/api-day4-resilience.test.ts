@@ -574,4 +574,13 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
       await application.close();
     }
   });
+
+  it("B4-06: serializes concurrent runMigrations calls cleanly via pg_advisory_lock", async () => {
+    const [firstApplied, secondApplied] = await Promise.all([
+      runMigrations(cfg.databaseUrl),
+      runMigrations(cfg.databaseUrl),
+    ]);
+    expect(firstApplied).toEqual([]);
+    expect(secondApplied).toEqual([]);
+  });
 });
