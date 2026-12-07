@@ -171,3 +171,10 @@ export const auditEvents = pgTable("audit_events", {
   eventHash: text("event_hash").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const auditCheckpoints = pgTable("audit_checkpoints", {
+  id: uuid("id").primaryKey(),
+  checkpointSeq: bigint("checkpoint_seq", { mode: "number" }).notNull().unique(),
+  eventHash: text("event_hash").notNull(),
+  verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull().defaultNow(),
+});

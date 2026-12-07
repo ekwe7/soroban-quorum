@@ -246,6 +246,10 @@ export const listSigningRequestsQuerySchema = z.object({
 export const getAuditTrailQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(100),
   offset: z.coerce.number().int().min(0).default(0),
+  fullVerify: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
 });
 
 const optionalFilterTextSchema = (maxLength: number) =>
@@ -266,6 +270,10 @@ export const listAuditEventsQuerySchema = z.object({
   actor: optionalFilterTextSchema(160),
   limit: z.coerce.number().int().min(1).max(200).default(50),
   offset: z.coerce.number().int().min(0).default(0),
+  fullVerify: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
 });
 
 /**
