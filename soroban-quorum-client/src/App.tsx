@@ -4,6 +4,7 @@ import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
 import { CloneRequestDraftProvider } from "./hooks/useCloneRequestDraft";
+import { AuditTrailPage } from "./pages/AuditTrailPage";
 import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { RequestExecutePage } from "./pages/RequestExecutePage";
@@ -36,6 +37,7 @@ export function AppRoutes() {
             />
           }
         />
+        <Route path="/requests/:requestId/audit" element={<AuditTrailPage />} />
         <Route
           path="/settings"
           element={

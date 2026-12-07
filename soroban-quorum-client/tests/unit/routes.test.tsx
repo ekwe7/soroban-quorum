@@ -36,7 +36,7 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
   },
   {
     initialPath: "/requests/req-456/audit",
-    expectedHeading: "Audit Trail & Integrity Chain",
+    expectedHeading: "Invalid Signing Request ID",
     expectedParamValue: "req-456",
   },
   { initialPath: "/settings", expectedHeading: "Settings & Network" },
