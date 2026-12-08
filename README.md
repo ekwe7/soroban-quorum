@@ -4,6 +4,7 @@
 [![Server CI](https://github.com/ekwe7/soroban-quorum/actions/workflows/server-ci.yml/badge.svg)](https://github.com/ekwe7/soroban-quorum/actions/workflows/server-ci.yml)
 [![Client CI](https://github.com/ekwe7/soroban-quorum/actions/workflows/client-ci.yml/badge.svg)](https://github.com/ekwe7/soroban-quorum/actions/workflows/client-ci.yml)
 [![Docs CI](https://github.com/ekwe7/soroban-quorum/actions/workflows/docs-ci.yml/badge.svg)](https://github.com/ekwe7/soroban-quorum/actions/workflows/docs-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?logo=typescript&logoColor=white)](soroban-quorum-server/tsconfig.json)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.12.0-339933?logo=node.js&logoColor=white)](.github/workflows/server-ci.yml)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](infrastructure/docker-compose.yml)
@@ -186,7 +187,18 @@ Browse the full documentation, specifications, diagrams, and UI/UX wireframes st
 
 ---
 
-## Security & License
+## Contributing
 
-- **Security:** Never commit `.env` files, private keys, or Stellar secret seeds (`S...`). Report vulnerabilities privately to the repository maintainers. See [SECURITY_MODEL.md](./docs/SECURITY_MODEL.md) and [THREAT_MODEL.md](./docs/THREAT_MODEL.md).
-- **License:** No root `LICENSE` file is currently present in the repository (`soroban-quorum-client/package.json` declares `Apache-2.0`). A root `LICENSE` file should be added by the repository owner before public distribution.
+Contributions are welcome! Please read [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup, code standards, and the pull request process.
+
+---
+
+## Security
+
+Never commit `.env` files, private keys, or Stellar secret seeds (`S...`). Please report security vulnerabilities privately — see [SECURITY.md](./SECURITY.md), [SECURITY_MODEL.md](./docs/SECURITY_MODEL.md), and [THREAT_MODEL.md](./docs/THREAT_MODEL.md).
+
+---
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](./LICENSE) file for details.
