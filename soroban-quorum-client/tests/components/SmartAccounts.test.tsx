@@ -506,7 +506,7 @@ describe("SmartAccountDetailPage", () => {
       await screen.findByRole("heading", { level: 1, name: "Governance Multisig" }),
     ).toBeInTheDocument();
 
-    expect(screen.getByRole("note")).toHaveTextContent("Phase 1 Read-Only Account Metadata");
+    expect(screen.getByRole("note")).toHaveTextContent("SmartAccount Lifecycle Scope (OPD-12)");
     expect(screen.queryByRole("button", { name: /Edit|Delete|Archive/i })).not.toBeInTheDocument();
 
     expect(screen.getByRole("link", { name: "+ New Request for Account" })).toHaveAttribute(
@@ -519,5 +519,78 @@ describe("SmartAccountDetailPage", () => {
       "/requests/550e8400-e29b-41d4-a716-446655440010",
     );
     expect(screen.queryByText("Other Account Payout")).not.toBeInTheDocument();
+  });
+
+  it("inspects live WASM drift and updates account label and scheme override", async () => {
+    const user = userEvent.setup();
+    const targetAccount = buildSmartAccount({
+      id: ACCOUNT_UUID_ONE,
+      label: "Governance Multisig",
+      authDigestScheme: "preimage-v1",
+      schemeOverride: false,
+    });
+
+    const getSmartAccount = vi
+      .fn()
+      .mockResolvedValueOnce(targetAccount)
+      .mockResolvedValueOnce({
+        ...targetAccount,
+        wasmInspection: {
+          liveWasmHash: "d".repeat(64),
+          inferredScheme: "legacy-concat",
+          driftDetected: true,
+          evaluation: {
+            shouldUpdateAccount: true,
+            isInitialWasmBaseline: false,
+            wasmHashChanged: true,
+            knownSchemeChanged: true,
+            upgradedToUnknownWasm: false,
+            overrideRequiresReconfirmation: false,
+            shouldInvalidateOpenRequests: true,
+            invalidationReason: "Contract upgraded to legacy-concat WASM.",
+            nextAuthDigestScheme: "legacy-concat",
+          },
+        },
+      });
+    const updateSmartAccount = vi.fn().mockResolvedValue({
+      ...targetAccount,
+      label: "Treasury Multisig v2",
+      authDigestScheme: "legacy-concat",
+      schemeOverride: true,
+    });
+
+    renderAccountsRoute({
+      initialPath: `/accounts/${ACCOUNT_UUID_ONE}`,
+      detailClient: {
+        getSmartAccount,
+        listSigningRequests: vi.fn().mockResolvedValue({
+          requests: [],
+          total: 0,
+          limit: 50,
+          offset: 0,
+        }),
+        updateSmartAccount,
+      },
+    });
+
+    expect(
+      await screen.findByRole("heading", { level: 1, name: "Governance Multisig" }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Inspect Live WASM" }));
+    expect(getSmartAccount).toHaveBeenCalledWith(ACCOUNT_UUID_ONE, { inspectWasm: true });
+    expect(await screen.findByText("WASM Scheme Drift Detected")).toBeInTheDocument();
+
+    const labelInput = screen.getByLabelText("Account Label");
+    await user.clear(labelInput);
+    await user.type(labelInput, "Treasury Multisig v2");
+    await user.selectOptions(screen.getByLabelText("Auth Digest Scheme Mode"), "legacy-concat");
+    await user.click(screen.getByRole("button", { name: "Save Account Changes" }));
+
+    expect(updateSmartAccount).toHaveBeenCalledWith(ACCOUNT_UUID_ONE, {
+      label: "Treasury Multisig v2",
+      authDigestSchemeOverride: "legacy-concat",
+    });
+    expect(await screen.findByText("SmartAccount settings updated.")).toBeInTheDocument();
   });
 });

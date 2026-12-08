@@ -53,12 +53,36 @@ function normalizeBaseUrl(rawBaseUrl: string): string {
   return rawBaseUrl.replace(/\/+$/, "");
 }
 
+const MAX_PAGINATION_LIMIT = 100;
+const MAX_AUDIT_PAGINATION_LIMIT = 200;
+
 function assertValidUuid(candidate: string, parameterName: string): void {
   if (!isValidUuid(candidate)) {
     throw new ApiClientError({
       status: 400,
       code: "VALIDATION_ERROR",
       message: `${parameterName} must be a valid UUID`,
+    });
+  }
+}
+
+function assertValidPagination(
+  limit?: number,
+  offset?: number,
+  maxLimit: number = MAX_PAGINATION_LIMIT,
+): void {
+  if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > maxLimit)) {
+    throw new ApiClientError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: `limit must be an integer between 1 and ${maxLimit}`,
+    });
+  }
+  if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) {
+    throw new ApiClientError({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "offset must be a non-negative integer",
     });
   }
 }
@@ -236,7 +260,8 @@ export function createApiClient(config: ApiClientConfig = {}) {
 
     getPublicConfig: () => executeRequest<PublicRuntimeConfigDto>("/v1/config"),
 
-    listSmartAccounts: (query: ListSmartAccountsQuery = {}) => {
+    listSmartAccounts: async (query: ListSmartAccountsQuery = {}) => {
+      assertValidPagination(query.limit, query.offset);
       const queryString = buildQueryString({
         limit: query.limit,
         offset: query.offset,
@@ -270,6 +295,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
     },
 
     listSigningRequests: async (query: ListSigningRequestsQuery = {}) => {
+      assertValidPagination(query.limit, query.offset, MAX_PAGINATION_LIMIT);
       if (query.smartAccountId !== undefined) {
         assertValidUuid(query.smartAccountId, "smartAccountId");
       }
@@ -396,9 +422,11 @@ export function createApiClient(config: ApiClientConfig = {}) {
 
     getAuditTrail: async (signingRequestId: string, query: AuditTrailQuery = {}) => {
       assertValidUuid(signingRequestId, "signingRequestId");
+      assertValidPagination(query.limit, query.offset, MAX_AUDIT_PAGINATION_LIMIT);
       const queryString = buildQueryString({
         limit: query.limit,
         offset: query.offset,
+        fullVerify: query.fullVerify,
       });
       return executeRequest<AuditTrailResponse>(
         `/v1/signing-requests/${signingRequestId}/audit${queryString}`,
@@ -406,6 +434,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
     },
 
     listAuditEvents: async (query: GlobalAuditFeedQuery = {}) => {
+      assertValidPagination(query.limit, query.offset, MAX_AUDIT_PAGINATION_LIMIT);
       if (query.entityId !== undefined) {
         assertValidUuid(query.entityId, "entityId");
       }
@@ -416,10 +445,40 @@ export function createApiClient(config: ApiClientConfig = {}) {
         actor: query.actor,
         limit: query.limit,
         offset: query.offset,
+        fullVerify: query.fullVerify,
       });
       return executeRequest<GlobalAuditFeedResponse>(`/v1/audit${queryString}`);
     },
   };
+}
+
+export async function fetchAllSmartAccounts(
+  fetchPage: (
+    query?: ListSmartAccountsQuery,
+  ) => Promise<{ accounts: SmartAccountDto[]; total: number }>,
+  pageLimit: number = MAX_PAGINATION_LIMIT,
+): Promise<SmartAccountDto[]> {
+  const collectedAccounts: SmartAccountDto[] = [];
+  let currentOffset = 0;
+  let totalAccounts = Infinity;
+
+  while (collectedAccounts.length < totalAccounts) {
+    const pageResponse = await fetchPage({
+      limit: pageLimit,
+      offset: currentOffset,
+    });
+    const pageAccounts = Array.isArray(pageResponse?.accounts) ? pageResponse.accounts : [];
+    collectedAccounts.push(...pageAccounts);
+
+    totalAccounts =
+      typeof pageResponse?.total === "number" ? pageResponse.total : collectedAccounts.length;
+    if (pageAccounts.length < pageLimit || pageAccounts.length === 0) {
+      break;
+    }
+    currentOffset += pageAccounts.length;
+  }
+
+  return collectedAccounts;
 }
 
 export const apiClient = createApiClient();

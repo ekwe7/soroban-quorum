@@ -6,7 +6,7 @@ import {
   type RegisterAccountClient,
 } from "../components/modals/RegisterAccountDrawer";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
-import { createApiClient } from "../services/api";
+import { createApiClient, fetchAllSmartAccounts } from "../services/api";
 import { normalizeApiError } from "../services/apiErrors";
 import type {
   ListSmartAccountsQuery,
@@ -71,36 +71,44 @@ export function SmartAccountsPage({ client }: SmartAccountsPageProps) {
     }
   }, [searchParams]);
 
-  const loadSmartAccounts = useCallback(async () => {
-    if (isMountedRef.current) {
-      setIsLoading(true);
-      setFetchErrorMessage(null);
-    }
-
-    try {
-      const response = await resolvedClient.listSmartAccounts();
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      const loadedAccounts = Array.isArray(response?.accounts) ? response.accounts : [];
-      setSmartAccounts(loadedAccounts);
-      setHasLoadedOnce(true);
-    } catch (caughtError) {
-      if (!isMountedRef.current) {
-        return;
-      }
-      const normalizedError = normalizeApiError(caughtError);
-      setFetchErrorMessage(normalizedError.userMessage);
-    } finally {
+  const loadSmartAccounts = useCallback(
+    async (isCancelledCheck?: () => boolean) => {
       if (isMountedRef.current) {
-        setIsLoading(false);
+        setIsLoading(true);
+        setFetchErrorMessage(null);
       }
-    }
-  }, [resolvedClient]);
+
+      try {
+        const loadedAccounts = await fetchAllSmartAccounts((query) =>
+          resolvedClient.listSmartAccounts(query),
+        );
+        if (!isMountedRef.current || isCancelledCheck?.()) {
+          return;
+        }
+
+        setSmartAccounts(loadedAccounts);
+        setHasLoadedOnce(true);
+      } catch (caughtError) {
+        if (!isMountedRef.current || isCancelledCheck?.()) {
+          return;
+        }
+        const normalizedError = normalizeApiError(caughtError);
+        setFetchErrorMessage(normalizedError.userMessage);
+      } finally {
+        if (isMountedRef.current && !isCancelledCheck?.()) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [resolvedClient],
+  );
 
   useEffect(() => {
-    void loadSmartAccounts();
+    let isCancelled = false;
+    void loadSmartAccounts(() => isCancelled);
+    return () => {
+      isCancelled = true;
+    };
   }, [loadSmartAccounts]);
 
   const normalizedSearchTerm = searchFilterInput.trim().toLowerCase();

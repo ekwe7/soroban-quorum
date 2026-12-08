@@ -8,8 +8,8 @@ import { useNodeStatus } from "../context/NodeStatusContext";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
 import { useCloneRequestDraft } from "../hooks/useCloneRequestDraft";
 import { useAsyncAction } from "../hooks/useAsyncAction";
-import { createApiClient } from "../services/api";
-import { ApiClientError } from "../services/apiErrors";
+import { createApiClient, fetchAllSmartAccounts } from "../services/api";
+import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
   CreateSigningRequestPayload,
   ParticipantInputPayload,
@@ -26,12 +26,14 @@ const MAX_TITLE_LENGTH = 160;
 const MAX_DESCRIPTION_LENGTH = 2000;
 const MAX_PARTICIPANT_ROWS = 15;
 const DEFAULT_AUTH_EXPIRATION_MIN_BUFFER_LEDGERS = 120;
+const SMART_ACCOUNTS_PAGE_LIMIT = 100;
 
 // ── Client interface ─────────────────────────────────────────────────────────
 
 export interface CreateSigningRequestClient {
   listSmartAccounts: (query?: {
     limit?: number;
+    offset?: number;
   }) => Promise<{ accounts: SmartAccountDto[]; total: number }>;
   createSigningRequest: (payload: CreateSigningRequestPayload) => Promise<SigningRequestDetailDto>;
   getPublicConfig?: () => Promise<PublicRuntimeConfigDto>;
@@ -137,6 +139,7 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
 
   const [smartAccounts, setSmartAccounts] = useState<SmartAccountDto[]>([]);
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(true);
+  const [accountsLoadError, setAccountsLoadError] = useState<string | null>(null);
   const [configMinBufferLedgers, setConfigMinBufferLedgers] = useState<number>(
     DEFAULT_AUTH_EXPIRATION_MIN_BUFFER_LEDGERS,
   );
@@ -149,24 +152,28 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
     };
   }, []);
 
-  useEffect(() => {
-    async function loadInitialData() {
+  const loadInitialData = useCallback(
+    async (isCancelledCheck?: () => boolean) => {
       setIsLoadingAccounts(true);
+      setAccountsLoadError(null);
       try {
         const [accountsResponse, configResponse] = await Promise.allSettled([
-          resolvedClient.listSmartAccounts({ limit: 200 }),
+          fetchAllSmartAccounts(
+            (query) => resolvedClient.listSmartAccounts(query),
+            SMART_ACCOUNTS_PAGE_LIMIT,
+          ),
           resolvedClient.getPublicConfig?.(),
         ]);
 
-        if (!isMountedRef.current) {
+        if (!isMountedRef.current || isCancelledCheck?.()) {
           return;
         }
 
         if (accountsResponse.status === "fulfilled") {
-          const loadedAccounts = Array.isArray(accountsResponse.value?.accounts)
-            ? accountsResponse.value.accounts
-            : [];
-          setSmartAccounts(loadedAccounts);
+          setSmartAccounts(accountsResponse.value);
+        } else {
+          const normalizedError = normalizeApiError(accountsResponse.reason);
+          setAccountsLoadError(normalizedError.userMessage);
         }
 
         if (
@@ -176,13 +183,21 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
           setConfigMinBufferLedgers(configResponse.value.authExpirationMinBufferLedgers);
         }
       } finally {
-        if (isMountedRef.current) {
+        if (isMountedRef.current && !isCancelledCheck?.()) {
           setIsLoadingAccounts(false);
         }
       }
-    }
-    void loadInitialData();
-  }, [resolvedClient]);
+    },
+    [resolvedClient],
+  );
+
+  useEffect(() => {
+    let isCancelled = false;
+    void loadInitialData(() => isCancelled);
+    return () => {
+      isCancelled = true;
+    };
+  }, [loadInitialData]);
 
   // ── State: form fields ──────────────────────────────────────────────────
 
@@ -551,6 +566,31 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
   const signatureExpirationLedgerInputId = `${formIdPrefix}-expiration-ledger`;
   const allowShortExpirationCheckboxId = `${formIdPrefix}-short-expiration`;
   const requiredThresholdInputId = `${formIdPrefix}-required-threshold`;
+
+  // ── Render: error state if accounts failed to load ──────────────────────
+
+  if (!isLoadingAccounts && accountsLoadError) {
+    return (
+      <section aria-labelledby="create-request-heading">
+        <style>{CREATE_REQUEST_PAGE_STYLES}</style>
+        <div className="page-header">
+          <div>
+            <h1 id="create-request-heading" className="text-page-title">
+              New Signing Request
+            </h1>
+            <p className="text-body">Propose a new authorization freeze for a SmartAccount.</p>
+          </div>
+        </div>
+        <div className="card create-request-empty-state" role="alert">
+          <strong>Unable to Load SmartAccounts</strong>
+          <p className="text-body">{accountsLoadError}</p>
+          <button type="button" className="btn btn-primary" onClick={() => void loadInitialData()}>
+            Retry
+          </button>
+        </div>
+      </section>
+    );
+  }
 
   // ── Render: empty state blocker if no accounts ───────────────────────────
 

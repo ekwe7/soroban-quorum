@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperatorAuthProvider, useOperatorAuth } from "../../src/context/OperatorAuthContext";
-import { createApiClient } from "../../src/services/api";
+import { createApiClient, fetchAllSmartAccounts } from "../../src/services/api";
 import { ApiClientError, normalizeApiError } from "../../src/services/apiErrors";
 
 const VALID_REQUEST_UUID = "550e8400-e29b-41d4-a716-446655440000";
@@ -398,5 +398,147 @@ describe("OperatorAuthContext", () => {
     expect(result.current.token).toBeNull();
     expect(result.current.actorLabel).toBe("operator");
     expect(localStorageSetSpy).not.toHaveBeenCalled();
+  });
+
+  it("retrieves smart accounts with valid pagination and rejects invalid pagination bounds", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createJsonResponse({
+        accounts: [
+          {
+            id: VALID_ACCOUNT_UUID,
+            networkPassphrase: "Test SDF Network ; September 2015",
+            contractId: VALID_CONTRACT_ID,
+            label: "Treasury Vault",
+            currentWasmHash: VALID_HEX_64,
+            authDigestScheme: "preimage-v1",
+            schemeOverride: false,
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        ],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      }),
+    );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    const response = await client.listSmartAccounts({ limit: 100, offset: 0 });
+    expect(response.accounts).toHaveLength(1);
+    expect(response.total).toBe(1);
+    expect(response.limit).toBe(100);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost:3001/v1/smart-accounts?limit=100&offset=0",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    await expect(client.listSmartAccounts({ limit: 200 })).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+    });
+    await expect(client.listSmartAccounts({ limit: 0 })).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+    });
+    await expect(client.listSmartAccounts({ offset: -1 })).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("parses backend 400 VALIDATION_ERROR responses on smart-account queries", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      createJsonResponse(
+        {
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Invalid smart accounts query parameters",
+            details: { issues: [{ path: ["limit"], message: "Too big" }] },
+          },
+        },
+        400,
+      ),
+    );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    await expect(client.listSmartAccounts({ limit: 50 })).rejects.toMatchObject({
+      status: 400,
+      code: "VALIDATION_ERROR",
+      message: "Invalid smart accounts query parameters",
+    });
+  });
+
+  it("serializes optional fullVerify on audit endpoints and preserves default omission", async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => createJsonResponse({}));
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    await client.getAuditTrail(VALID_REQUEST_UUID, { limit: 50, offset: 0 });
+    await client.getAuditTrail(VALID_REQUEST_UUID, { limit: 50, offset: 0, fullVerify: true });
+    await client.listAuditEvents({ limit: 25, offset: 0 });
+    await client.listAuditEvents({ limit: 25, offset: 0, fullVerify: true });
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/audit?limit=50&offset=0`,
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `http://localhost:3001/v1/signing-requests/${VALID_REQUEST_UUID}/audit?limit=50&offset=0&fullVerify=true`,
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      "http://localhost:3001/v1/audit?limit=25&offset=0",
+      expect.objectContaining({ method: "GET" }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      4,
+      "http://localhost:3001/v1/audit?limit=25&offset=0&fullVerify=true",
+      expect.objectContaining({ method: "GET" }),
+    );
+  });
+
+  it("fetchAllSmartAccounts paginates across pages until total is reached", async () => {
+    const pageOne = Array.from({ length: 100 }, (_, index) => ({
+      id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+      networkPassphrase: "Test SDF Network ; September 2015",
+      contractId: VALID_CONTRACT_ID,
+      label: `Account ${index + 1}`,
+      currentWasmHash: VALID_HEX_64,
+      authDigestScheme: "preimage-v1" as const,
+      schemeOverride: false,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    }));
+    const pageTwo = [
+      {
+        ...pageOne[0],
+        id: VALID_ACCOUNT_UUID,
+        label: "Account 101",
+      },
+    ];
+
+    const fetchPage = vi
+      .fn()
+      .mockResolvedValueOnce({ accounts: pageOne, total: 101 })
+      .mockResolvedValueOnce({ accounts: pageTwo, total: 101 });
+
+    const allAccounts = await fetchAllSmartAccounts(fetchPage);
+    expect(allAccounts).toHaveLength(101);
+    expect(fetchPage).toHaveBeenNthCalledWith(1, { limit: 100, offset: 0 });
+    expect(fetchPage).toHaveBeenNthCalledWith(2, { limit: 100, offset: 100 });
   });
 });

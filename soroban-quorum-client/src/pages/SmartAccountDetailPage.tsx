@@ -1,43 +1,86 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
 import { CopyableIdentifier } from "../components/domain/CopyableIdentifier";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
 import { StatusBadge } from "../components/domain/StatusBadge";
 import { XdrViewer } from "../components/domain/XdrViewer";
 import { useNodeStatus } from "../context/NodeStatusContext";
-import { apiClient } from "../services/api";
+import { useOperatorAuth } from "../context/OperatorAuthContext";
+import { useAsyncAction } from "../hooks/useAsyncAction";
+import { createApiClient } from "../services/api";
 import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
+  AuthDigestScheme,
+  GetSmartAccountQuery,
   ListSigningRequestsQuery,
   PaginatedSigningRequestsResponse,
   SigningRequestSummaryDto,
+  SmartAccountDetailDto,
   SmartAccountDto,
+  SmartAccountWasmInspectionDto,
+  UpdateSmartAccountPayload,
 } from "../types/api";
 import { formatTimestamp } from "../utils/formatting";
 import { isValidUuid } from "../utils/validation";
 
+export type SmartAccountDetailResult = SmartAccountDto &
+  Partial<Pick<SmartAccountDetailDto, "requestCounts" | "wasmInspection">>;
+
 export interface SmartAccountDetailClient {
-  getSmartAccount: (smartAccountId: string) => Promise<SmartAccountDto>;
+  getSmartAccount: (
+    smartAccountId: string,
+    query?: GetSmartAccountQuery,
+  ) => Promise<SmartAccountDetailResult>;
   listSigningRequests: (
     query?: ListSigningRequestsQuery,
   ) => Promise<PaginatedSigningRequestsResponse>;
+  updateSmartAccount?: (
+    smartAccountId: string,
+    payload: UpdateSmartAccountPayload,
+  ) => Promise<SmartAccountDto>;
 }
 
 export interface SmartAccountDetailPageProps {
   client?: SmartAccountDetailClient;
 }
 
-export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetailPageProps) {
+export function SmartAccountDetailPage({ client }: SmartAccountDetailPageProps) {
   const { accountId = "" } = useParams();
   const { rpcLatestLedger, isNodeDegraded } = useNodeStatus();
+  const { token, actorLabel, onUnauthorized } = useOperatorAuth();
+
+  const tokenRef = useRef(token);
+  const actorLabelRef = useRef(actorLabel);
+  tokenRef.current = token;
+  actorLabelRef.current = actorLabel;
+
+  const resolvedClient = useMemo((): SmartAccountDetailClient => {
+    if (client) {
+      return client;
+    }
+    return createApiClient({
+      getCredentials: () => ({
+        token: tokenRef.current,
+        actorLabel: actorLabelRef.current,
+      }),
+      onUnauthorized,
+    });
+  }, [client, onUnauthorized]);
 
   const isAccountIdValidUuid = isValidUuid(accountId);
 
-  const [smartAccount, setSmartAccount] = useState<SmartAccountDto | null>(null);
+  const [smartAccount, setSmartAccount] = useState<SmartAccountDetailResult | null>(null);
+  const [liveWasmInspection, setLiveWasmInspection] =
+    useState<SmartAccountWasmInspectionDto | null>(null);
   const [associatedRequests, setAssociatedRequests] = useState<SigningRequestSummaryDto[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(isAccountIdValidUuid);
   const [isNotFound, setIsNotFound] = useState(false);
   const [fetchErrorMessage, setFetchErrorMessage] = useState<string | null>(null);
+
+  const [labelInput, setLabelInput] = useState<string>("");
+  const [schemeSelection, setSchemeSelection] = useState<"auto" | AuthDigestScheme>("auto");
+  const [updateSuccessMessage, setUpdateSuccessMessage] = useState<string | null>(null);
+  const [updateValidationError, setUpdateValidationError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -60,8 +103,8 @@ export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetai
 
     try {
       const [loadedAccount, requestsResponse] = await Promise.all([
-        client.getSmartAccount(accountId),
-        client.listSigningRequests(),
+        resolvedClient.getSmartAccount(accountId),
+        resolvedClient.listSigningRequests(),
       ]);
 
       if (!isMountedRef.current) {
@@ -79,6 +122,9 @@ export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetai
         );
 
       setSmartAccount(loadedAccount);
+      setLiveWasmInspection(loadedAccount.wasmInspection ?? null);
+      setLabelInput(loadedAccount.label);
+      setSchemeSelection(loadedAccount.schemeOverride ? loadedAccount.authDigestScheme : "auto");
       setAssociatedRequests(matchingRequests);
     } catch (caughtError) {
       if (!isMountedRef.current) {
@@ -102,11 +148,71 @@ export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetai
         setIsLoading(false);
       }
     }
-  }, [accountId, client, isAccountIdValidUuid]);
+  }, [accountId, isAccountIdValidUuid, resolvedClient]);
 
   useEffect(() => {
     void loadAccountDetail();
   }, [loadAccountDetail]);
+
+  const {
+    execute: runInspectWasm,
+    isPending: isInspectingWasm,
+    error: inspectWasmError,
+  } = useAsyncAction(async () => {
+    const inspectedAccount = await resolvedClient.getSmartAccount(accountId, {
+      inspectWasm: true,
+    });
+    if (isMountedRef.current) {
+      setSmartAccount(inspectedAccount);
+      setLiveWasmInspection(inspectedAccount.wasmInspection ?? null);
+    }
+  });
+
+  const {
+    execute: runUpdateAccount,
+    isPending: isUpdatingAccount,
+    error: updateAccountError,
+  } = useAsyncAction(async (payload: UpdateSmartAccountPayload) => {
+    if (!resolvedClient.updateSmartAccount) {
+      return;
+    }
+    const updatedAccount = await resolvedClient.updateSmartAccount(accountId, payload);
+    if (isMountedRef.current) {
+      setSmartAccount((previousAccount) => ({
+        ...updatedAccount,
+        requestCounts: previousAccount?.requestCounts,
+        wasmInspection: previousAccount?.wasmInspection ?? liveWasmInspection ?? undefined,
+      }));
+      setLabelInput(updatedAccount.label);
+      setSchemeSelection(updatedAccount.schemeOverride ? updatedAccount.authDigestScheme : "auto");
+      setUpdateSuccessMessage("SmartAccount settings updated.");
+    }
+  });
+
+  function handleSubmitAccountUpdate(submitEvent: FormEvent<HTMLFormElement>) {
+    submitEvent.preventDefault();
+    setUpdateSuccessMessage(null);
+
+    const trimmedLabel = labelInput.trim();
+    if (trimmedLabel.length === 0 || trimmedLabel.length > 120) {
+      setUpdateValidationError("Label must be between 1 and 120 characters.");
+      return;
+    }
+
+    setUpdateValidationError(null);
+    const payload: UpdateSmartAccountPayload = {
+      label: trimmedLabel,
+      ...(schemeSelection === "auto"
+        ? { clearSchemeOverride: true }
+        : { authDigestSchemeOverride: schemeSelection }),
+    };
+
+    void runUpdateAccount(payload);
+  }
+
+  const formIdPrefix = useId();
+  const labelInputId = `${formIdPrefix}-label`;
+  const schemeSelectId = `${formIdPrefix}-scheme`;
 
   const createRequestHref = useMemo(
     () => `/requests/new?smartAccountId=${encodeURIComponent(accountId)}`,
@@ -277,11 +383,11 @@ export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetai
 
       <div className="banner banner--open" role="note">
         <div className="account-detail-note">
-          <strong>Phase 1 Read-Only Account Metadata</strong>
+          <strong>SmartAccount Lifecycle Scope (OPD-12)</strong>
           <span className="text-body">
-            SmartAccount labels, archive/deletion actions, and post-upgrade auth digest scheme
-            changes are not exposed in this console view. If the contract WASM changes on-chain,
-            existing open requests may be invalidated and administrator coordination is required.
+            Account labels and auth digest scheme overrides can be updated below. Archiving or
+            deleting registered SmartAccounts remains deferred in Phase 1 to preserve audit-trail
+            references.
           </span>
         </div>
       </div>
@@ -355,6 +461,158 @@ export function SmartAccountDetailPage({ client = apiClient }: SmartAccountDetai
           </div>
         </dl>
       </section>
+
+      <section className="account-detail-card" aria-labelledby="account-wasm-inspection-heading">
+        <div className="account-detail-requests-header">
+          <div>
+            <h2 id="account-wasm-inspection-heading" className="text-section-title">
+              Live On-Chain WASM Drift Inspection
+            </h2>
+            <p className="text-meta">
+              Queries Soroban RPC for the deployed contract instance WASM hash and scheme.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void runInspectWasm()}
+            disabled={isInspectingWasm || isNodeDegraded}
+          >
+            {isInspectingWasm ? "Inspecting…" : "Inspect Live WASM"}
+          </button>
+        </div>
+
+        {inspectWasmError && (
+          <div className="banner banner--danger" role="alert">
+            <span>{inspectWasmError.userMessage}</span>
+          </div>
+        )}
+
+        {liveWasmInspection && (
+          <div className="account-detail-wasm-result">
+            {liveWasmInspection.driftDetected && (
+              <div className="banner banner--warn" role="alert">
+                <strong>WASM Scheme Drift Detected</strong>
+                <span>
+                  {liveWasmInspection.evaluation.invalidationReason ??
+                    "The live contract WASM hash differs from the stored snapshot. Review or update the digest scheme override below if needed."}
+                </span>
+              </div>
+            )}
+
+            <dl className="account-detail-dl">
+              <div className="account-detail-dl-row">
+                <dt className="text-meta">Live WASM Hash</dt>
+                <dd className="account-detail-dl-value">
+                  {liveWasmInspection.liveWasmHash ? (
+                    <CopyableIdentifier
+                      value={liveWasmInspection.liveWasmHash}
+                      kind="hash"
+                      truncate
+                    />
+                  ) : (
+                    <span className="text-meta">Unavailable</span>
+                  )}
+                </dd>
+              </div>
+              <div className="account-detail-dl-row">
+                <dt className="text-meta">Detected Scheme</dt>
+                <dd className="account-detail-dl-value text-mono-code">
+                  {liveWasmInspection.inferredScheme ?? "Unknown WASM"}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        )}
+      </section>
+
+      {resolvedClient.updateSmartAccount && (
+        <section className="account-detail-card" aria-labelledby="account-update-heading">
+          <div>
+            <h2 id="account-update-heading" className="text-section-title">
+              Update Account Label &amp; Scheme Override
+            </h2>
+            <p className="text-meta">
+              Adjust the human-readable label or configure a manual auth digest scheme override.
+            </p>
+          </div>
+
+          <form
+            className="account-detail-update-form"
+            onSubmit={handleSubmitAccountUpdate}
+            noValidate
+          >
+            <div className="account-detail-dl">
+              <div className="field">
+                <label htmlFor={labelInputId} className="field-label">
+                  Account Label
+                </label>
+                <input
+                  id={labelInputId}
+                  type="text"
+                  className="input"
+                  value={labelInput}
+                  disabled={isUpdatingAccount || isNodeDegraded}
+                  onChange={(changeEvent) => {
+                    setLabelInput(changeEvent.target.value);
+                    setUpdateValidationError(null);
+                    setUpdateSuccessMessage(null);
+                  }}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor={schemeSelectId} className="field-label">
+                  Auth Digest Scheme Mode
+                </label>
+                <select
+                  id={schemeSelectId}
+                  className="select"
+                  value={schemeSelection}
+                  disabled={isUpdatingAccount || isNodeDegraded}
+                  onChange={(changeEvent) => {
+                    setSchemeSelection(changeEvent.target.value as "auto" | AuthDigestScheme);
+                    setUpdateSuccessMessage(null);
+                  }}
+                >
+                  <option value="auto">Auto-detect from Live WASM</option>
+                  <option value="preimage-v1">Override: preimage-v1 (OZ v0.8.0+)</option>
+                  <option value="legacy-concat">Override: legacy-concat (OZ v0.7.3)</option>
+                </select>
+              </div>
+            </div>
+
+            {updateValidationError && (
+              <p className="field-error" role="alert">
+                {updateValidationError}
+              </p>
+            )}
+
+            {updateAccountError && (
+              <div className="banner banner--danger" role="alert">
+                <span>{updateAccountError.userMessage}</span>
+              </div>
+            )}
+
+            {updateSuccessMessage && (
+              <div className="banner banner--ready" role="status">
+                <span>{updateSuccessMessage}</span>
+              </div>
+            )}
+
+            <div>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={isUpdatingAccount || isNodeDegraded}
+                aria-busy={isUpdatingAccount}
+              >
+                {isUpdatingAccount ? "Saving…" : "Save Account Changes"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
 
       <section className="account-detail-card" aria-labelledby="account-requests-heading">
         <div className="account-detail-requests-header">
@@ -522,6 +780,13 @@ const SMART_ACCOUNT_DETAIL_STYLES = `
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+}
+
+.account-detail-wasm-result,
+.account-detail-update-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
 }
 
 .account-detail-recovery-card {
