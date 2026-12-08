@@ -158,6 +158,7 @@ async function main() {
     ? new OpenZeppelinRelayerClient({
         url: config.relayerUrl,
         apiKey: config.relayerApiKey,
+        relayerId: config.relayerId,
         timeoutMs: config.outboundHttpTimeoutMs,
       })
     : undefined;

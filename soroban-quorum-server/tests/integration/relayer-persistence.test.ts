@@ -225,8 +225,10 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     const finalTxHash = "2".repeat(64);
 
     relayerClient.submitSponsored = async () => ({
+      relayerTransactionId: relayerUuid,
       txHash: initialTxHash,
-      transactionId: relayerUuid,
+      rawStatus: "submitted",
+      status: "PROCESSING",
     });
 
     const service = new CoSigningService({
@@ -251,7 +253,7 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     expect(attemptAfterSubmit?.relayerTransactionId).toBe(relayerUuid);
     expect(attemptAfterSubmit?.txHash).toBe(initialTxHash);
     expect(attemptAfterSubmit?.idempotencyKey).toBeTruthy();
-    expect(attemptAfterSubmit?.lastRelayerStatus).toBe("PENDING");
+    expect(attemptAfterSubmit?.lastRelayerStatus).toBe("submitted");
     expect(attemptAfterSubmit?.lastReconciledAt).toBeInstanceOf(Date);
 
     // Poll 1: PENDING -> updates lastRelayerStatus & lastReconciledAt without creating duplicate attempt
@@ -259,9 +261,14 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     relayerClient.getTransactionStatus = async (id) => {
       polledIds.push(id);
       if (polledIds.length === 1) {
-        return { status: "PENDING" };
+        return { status: "PENDING", rawStatus: "pending", txHash: null, ledgerNumber: null };
       }
-      return { status: "CONFIRMED", txHash: finalTxHash, ledgerNumber: 100_123 };
+      return {
+        status: "CONFIRMED",
+        rawStatus: "confirmed",
+        txHash: finalTxHash,
+        ledgerNumber: 100_123,
+      };
     };
 
     await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
@@ -279,25 +286,30 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     expect(attempts[0]?.relayerTransactionId).toBe(relayerUuid);
     expect(attempts[0]?.txHash).toBe(finalTxHash);
     expect(attempts[0]?.status).toBe("SUCCESS");
-    expect(attempts[0]?.lastRelayerStatus).toBe("CONFIRMED");
+    expect(attempts[0]?.lastRelayerStatus).toBe("confirmed");
     expect(attempts[0]?.ledgerNumber).toBe(100_123);
 
-    // Null relayerTransactionId case (e.g. omitted transactionId in response)
+    // Missing hash on accepted submission: txHash remains null (never fabricated from relayerTransactionId)
     await conn.db.delete(smartAccounts);
     relayerClient.submitSponsored = async () => ({
-      txHash: "3".repeat(64),
+      relayerTransactionId: "oz-job-no-hash-yet",
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
     });
     const { signingRequestId: req2Id, sessionId: sess2Id } = await seedReadySigningRequest(service);
     const submit2 = await service.submitTransaction(req2Id, {
       channel: "RELAYER",
       sessionId: sess2Id,
     });
+    expect(submit2.txHash).toBeNull();
+    expect(submit2.relayerTransactionId).toBe("oz-job-no-hash-yet");
     const [attempt2] = await conn.db
       .select()
       .from(transactionAttempts)
       .where(eq(transactionAttempts.id, submit2.attemptId));
-    expect(attempt2?.relayerTransactionId).toBeNull();
-    expect(attempt2?.txHash).toBe("3".repeat(64));
+    expect(attempt2?.relayerTransactionId).toBe("oz-job-no-hash-yet");
+    expect(attempt2?.txHash).toBeNull();
   });
 
   it("recovers a pending relayer attempt with null txHash after simulated process restart", async () => {
@@ -341,7 +353,12 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
       const polled: string[] = [];
       relayerClient.getTransactionStatus = async (id) => {
         polled.push(id);
-        return { status: "CONFIRMED", txHash: confirmedHash, ledgerNumber: 100_200 };
+        return {
+          status: "CONFIRMED",
+          rawStatus: "confirmed",
+          txHash: confirmedHash,
+          ledgerNumber: 100_200,
+        };
       };
 
       const res = await runWorkerTick({
@@ -391,7 +408,12 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     // Concurrent submission attempts: exactly one succeeds, one fails with ConflictError (409)
     relayerClient.submitSponsored = async () => {
       await new Promise((r) => setTimeout(r, 40));
-      return { txHash: "5".repeat(64), transactionId: "oz-concurrent-1" };
+      return {
+        relayerTransactionId: "oz-concurrent-1",
+        txHash: "5".repeat(64),
+        rawStatus: "submitted",
+        status: "PROCESSING",
+      };
     };
 
     const results = await Promise.allSettled([
@@ -618,5 +640,95 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
       .where(eq(transactionAttempts.id, timeoutAttemptId));
     expect(afterTimeout?.lastRelayerStatus).toBe("PENDING");
     expect(afterTimeout?.lastReconciledAt?.toISOString()).toBe(stalePendingTime.toISOString());
+  });
+
+  it("keeps PROCESSING/mined and UNKNOWN external statuses non-terminal without failing and never downgrades CONFIRMED", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const relayerId = "oz-lifecycle-nonterminal-01";
+    const finalHash = "7".repeat(64);
+
+    relayerClient.submitSponsored = async () => ({
+      relayerTransactionId: relayerId,
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
+    });
+
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+    const submitRes = await service.submitTransaction(signingRequestId, {
+      channel: "RELAYER",
+      sessionId,
+    });
+
+    // Tick 1: "mined" -> PROCESSING (must NOT mark EXECUTED or FAILED prematurely)
+    relayerClient.getTransactionStatus = async () => ({
+      status: "PROCESSING",
+      rawStatus: "mined",
+      txHash: null,
+      ledgerNumber: null,
+    });
+    const tick1 = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tick1.reconciledExecutedRequestIds).toEqual([]);
+    expect(tick1.reconciledFailedRequestIds).toEqual([]);
+
+    const [afterMined] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submitRes.attemptId));
+    expect(afterMined?.status).toBe("SUBMITTED");
+    expect(afterMined?.lastRelayerStatus).toBe("mined");
+
+    // Tick 2: unrecognized status -> UNKNOWN (preserves rawStatus, does NOT mark FAILED)
+    relayerClient.getTransactionStatus = async () => ({
+      status: "UNKNOWN",
+      rawStatus: "awaiting_quorum_quench",
+      txHash: null,
+      ledgerNumber: null,
+    });
+    const tick2 = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tick2.reconciledExecutedRequestIds).toEqual([]);
+    expect(tick2.reconciledFailedRequestIds).toEqual([]);
+
+    const [afterUnknown] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submitRes.attemptId));
+    expect(afterUnknown?.status).toBe("SUBMITTED");
+    expect(afterUnknown?.lastRelayerStatus).toBe("awaiting_quorum_quench");
+
+    // Tick 3: confirmed -> EXECUTED / SUCCESS
+    relayerClient.getTransactionStatus = async () => ({
+      status: "CONFIRMED",
+      rawStatus: "confirmed",
+      txHash: finalHash,
+      ledgerNumber: 100_333,
+    });
+    const tick3 = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tick3.reconciledExecutedRequestIds).toContain(signingRequestId);
+
+    // Late PENDING check cannot downgrade terminal SUCCESS
+    const lateUpdate = await persistPendingRelayerCheck({
+      db: conn.db,
+      attemptId: submitRes.attemptId,
+      relayerStatus: "pending",
+    });
+    expect(lateUpdate).toBe(false);
+
+    const [finalAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submitRes.attemptId));
+    expect(finalAttempt?.status).toBe("SUCCESS");
+    expect(finalAttempt?.lastRelayerStatus).toBe("confirmed");
+    expect(finalAttempt?.txHash).toBe(finalHash);
   });
 });

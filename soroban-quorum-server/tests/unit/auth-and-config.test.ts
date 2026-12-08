@@ -391,6 +391,7 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
 
       await expect(relayerClient.getTransactionStatus("relayer-tx-1")).resolves.toEqual({
         status: "CONFIRMED",
+        rawStatus: "confirmed",
         txHash: "a".repeat(64),
         ledgerNumber: 102_500,
       });
@@ -403,7 +404,8 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       };
       await expect(relayerClient.getTransactionStatus("relayer-tx-2")).resolves.toEqual({
         status: "FAILED",
-        txHash: undefined,
+        rawStatus: "failed",
+        txHash: null,
         ledgerNumber: 102_501,
         errorMessage: "Insufficient fee sponsorship balance",
       });
@@ -411,18 +413,22 @@ describe("Operator Auth Configuration & Constant-Time Bearer Helpers", () => {
       mockBody = { data: { status: "pending" } };
       await expect(relayerClient.getTransactionStatus("relayer-tx-3")).resolves.toEqual({
         status: "PENDING",
-        txHash: undefined,
+        rawStatus: "pending",
+        txHash: null,
         ledgerNumber: null,
       });
 
       mockStatus = 404;
-      await expect(relayerClient.getTransactionStatus("relayer-tx-404")).resolves.toEqual({
-        status: "PENDING",
-      });
+      await expect(relayerClient.getTransactionStatus("relayer-tx-404")).rejects.toThrow(
+        "OpenZeppelin Relayer transaction not found (HTTP 404)",
+      );
 
       mockStatus = 503;
       await expect(relayerClient.getTransactionStatus("relayer-tx-503")).resolves.toEqual({
         status: "PENDING",
+        rawStatus: "http_503",
+        txHash: null,
+        ledgerNumber: null,
       });
 
       mockStatus = 401;
