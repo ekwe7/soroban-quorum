@@ -177,7 +177,13 @@ async function main() {
 
   do {
     try {
-      const res = await runWorkerTick({ db, rpcClient, relayerClient, logger });
+      const res = await runWorkerTick({
+        db,
+        rpcClient,
+        relayerClient,
+        logger,
+        outboundHttpTimeoutMs: config.outboundHttpTimeoutMs,
+      });
       await writeWorkerHeartbeat(config.workerHeartbeatFile, "ok");
       logger.info(res, "Worker tick complete");
     } catch (err) {

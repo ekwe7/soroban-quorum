@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
-import { and, asc, count, desc, eq, ilike, inArray, or, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
 import {
   appendAuditEvent,
@@ -105,6 +105,7 @@ type SubmissionClaimTransactionResult =
       expired: false;
       attemptId: string;
       idempotencyKey: string | null;
+      apiLeaseToken: string | null;
       hostFunctionXdr: string;
       assembledAuthEntryXdrs: string[];
       feePayerAddress: string | null;
@@ -1985,6 +1986,7 @@ export class CoSigningService {
     signingRequestId: string;
     attemptId: string;
     allowedAttemptStatuses: Array<"SUBMITTED" | "TIMEOUT">;
+    expectedLeaseToken?: string | null;
     attemptPatch: Record<string, unknown>;
     requestStatus: "SUBMITTED" | "FAILED";
     auditEventType: string;
@@ -2004,18 +2006,26 @@ export class CoSigningService {
       }
 
       const now = new Date();
+      const attemptConditions = [
+        eq(transactionAttempts.id, params.attemptId),
+        inArray(transactionAttempts.status, params.allowedAttemptStatuses),
+      ];
+      if (params.expectedLeaseToken) {
+        attemptConditions.push(eq(transactionAttempts.leaseToken, params.expectedLeaseToken));
+      }
+
+      const leaseClearPatch = params.expectedLeaseToken
+        ? { leaseOwner: null, leaseToken: null, leaseExpiresAt: null }
+        : {};
+
       const updatedAttempts = await databaseTransaction
         .update(transactionAttempts)
         .set({
           ...params.attemptPatch,
+          ...leaseClearPatch,
           updatedAt: now,
         })
-        .where(
-          and(
-            eq(transactionAttempts.id, params.attemptId),
-            inArray(transactionAttempts.status, params.allowedAttemptStatuses),
-          ),
-        )
+        .where(and(...attemptConditions))
         .returning({ id: transactionAttempts.id });
 
       if (updatedAttempts.length === 0) {
@@ -2056,12 +2066,14 @@ export class CoSigningService {
     attemptId: string,
     idempotencyKey: string | null,
     errorMessage: string,
+    expectedLeaseToken?: string | null,
   ): Promise<boolean> {
     const truncatedError = errorMessage.slice(0, 500);
     return this.applyGuardedAttemptTransitionCommitted({
       signingRequestId,
       attemptId,
       allowedAttemptStatuses: ["SUBMITTED"],
+      expectedLeaseToken,
       attemptPatch: {
         status: "TIMEOUT",
         lastRelayerStatus: "unknown_outcome",
@@ -2084,11 +2096,13 @@ export class CoSigningService {
     attemptId: string,
     auditActor: string,
     transportErrorMessage: string,
+    expectedLeaseToken?: string | null,
   ): Promise<boolean> {
     return this.applyGuardedAttemptTransitionCommitted({
       signingRequestId,
       attemptId,
       allowedAttemptStatuses: ["SUBMITTED", "TIMEOUT"],
+      expectedLeaseToken,
       attemptPatch: {
         status: "FAILED",
         errorMessage: transportErrorMessage,
@@ -2169,6 +2183,8 @@ export class CoSigningService {
 
         const attemptId = crypto.randomUUID();
         const idempotencyKey = input.channel === "RELAYER" ? crypto.randomUUID() : null;
+        const apiLeaseToken = input.channel === "RELAYER" ? crypto.randomUUID() : null;
+        const apiLeaseMs = this.config.outboundHttpTimeoutMs + 5_000;
         const claimTimestamp = new Date();
 
         await databaseTransaction
@@ -2192,6 +2208,12 @@ export class CoSigningService {
             idempotencyKey,
             lastRelayerStatus: null,
             lastReconciledAt: null,
+            leaseOwner: input.channel === "RELAYER" ? "api-submit" : null,
+            leaseToken: apiLeaseToken,
+            leaseExpiresAt:
+              input.channel === "RELAYER"
+                ? sql`NOW() + (${apiLeaseMs} * interval '1 millisecond')`
+                : null,
             ledgerNumber: null,
             errorMessage: null,
             createdAt: claimTimestamp,
@@ -2205,6 +2227,7 @@ export class CoSigningService {
           expired: false,
           attemptId,
           idempotencyKey,
+          apiLeaseToken,
           hostFunctionXdr: assemblyResult.hostFunctionXdr,
           assembledAuthEntryXdrs: assemblyResult.assembledAuthEntryXdrs,
           feePayerAddress,
@@ -2249,6 +2272,7 @@ export class CoSigningService {
             claimTransactionResult.attemptId,
             claimTransactionResult.idempotencyKey,
             transportErrorMessage,
+            claimTransactionResult.apiLeaseToken,
           );
         } else {
           await this.finalizeFailedSubmissionAttemptCommitted(
@@ -2256,6 +2280,7 @@ export class CoSigningService {
             claimTransactionResult.attemptId,
             "relayer",
             transportErrorMessage,
+            claimTransactionResult.apiLeaseToken,
           );
         }
 
@@ -2269,6 +2294,7 @@ export class CoSigningService {
         signingRequestId,
         attemptId: claimTransactionResult.attemptId,
         allowedAttemptStatuses: ["SUBMITTED", "TIMEOUT"],
+        expectedLeaseToken: claimTransactionResult.apiLeaseToken,
         attemptPatch: {
           txHash: relayerResponse.txHash,
           relayerTransactionId: relayerResponse.relayerTransactionId,

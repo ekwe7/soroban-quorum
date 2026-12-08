@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   Account,
@@ -1356,5 +1357,451 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
       .from(transactionAttempts)
       .where(eq(transactionAttempts.signingRequestId, emptyReqId));
     expect(emptyAttemptAfter?.status).toBe("TIMEOUT");
+  });
+
+  it("PR-R4B: applies 0004_relayer_worker_leases.sql cleanly on populated 0003 schema", async () => {
+    const migrationsDir = path.resolve(process.cwd(), "src/database/migrations");
+    const sql0 = fs.readFileSync(path.join(migrationsDir, "0000_initial.sql"), "utf8");
+    const sql1 = fs.readFileSync(path.join(migrationsDir, "0001_audit_checkpoints.sql"), "utf8");
+    const sql2 = fs.readFileSync(path.join(migrationsDir, "0002_relayer_persistence.sql"), "utf8");
+    const sql3 = fs.readFileSync(
+      path.join(migrationsDir, "0003_relayer_recovery_and_leases.sql"),
+      "utf8",
+    );
+    const sql4 = fs.readFileSync(
+      path.join(migrationsDir, "0004_relayer_worker_leases.sql"),
+      "utf8",
+    );
+
+    const client = await conn.pool.connect();
+    const schemaName = `pr_r4b_mig_${crypto.randomUUID().replace(/-/g, "")}`;
+    try {
+      await client.query(`CREATE SCHEMA "${schemaName}"`);
+      await client.query(`SET search_path TO "${schemaName}"`);
+      await client.query(sql0);
+      await client.query(sql1);
+      await client.query(sql2);
+      await client.query(sql3);
+      await client.query(sql4);
+
+      const cols = await client.query(
+        `SELECT column_name FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'transaction_attempts'
+           AND column_name IN ('lease_owner', 'lease_token', 'lease_expires_at')`,
+        [schemaName],
+      );
+      expect(cols.rows).toHaveLength(3);
+    } finally {
+      await client.query(`SET search_path TO public`).catch(() => {});
+      await client.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => {});
+      client.release();
+    }
+  });
+
+  it("PR-R4B: API acquires api-submit lease blocking worker, clears lease on all three finalizers, and allows worker takeover after expiry/crash", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // 1. Active api-submit lease blocks worker during Phase 2 HTTP, then Phase 3 clears lease
+    const { signingRequestId: req1, sessionId: sess1 } = await seedReadySigningRequest(service);
+    let releaseSubmit!: () => void;
+    const submitGate = new Promise<void>((resolve) => {
+      releaseSubmit = resolve;
+    });
+    let submitEnteredResolve!: () => void;
+    const submitEntered = new Promise<void>((resolve) => {
+      submitEnteredResolve = resolve;
+    });
+
+    relayerClient.submitSponsored = async () => {
+      submitEnteredResolve();
+      await submitGate;
+      return {
+        relayerTransactionId: "oz-lease-ok-1",
+        txHash: null,
+        rawStatus: "pending",
+        status: "PENDING",
+      };
+    };
+
+    const submitPromise = service.submitTransaction(req1, {
+      channel: "RELAYER",
+      sessionId: sess1,
+    });
+    await submitEntered;
+
+    const [midAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, req1));
+    expect(midAttempt?.leaseOwner).toBe("api-submit");
+    expect(midAttempt?.leaseToken).toBeTruthy();
+    expect(midAttempt?.leaseExpiresAt).toBeInstanceOf(Date);
+
+    let workerSubmitCalls = 0;
+    const workerRelayer = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    workerRelayer.submitSponsored = async () => {
+      workerSubmitCalls += 1;
+      throw new Error("Worker must not submit while api-submit lease is active");
+    };
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient: workerRelayer });
+    expect(workerSubmitCalls).toBe(0);
+
+    releaseSubmit();
+    await submitPromise;
+
+    const [clearedAfterSuccess] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, req1));
+    expect(clearedAfterSuccess?.leaseOwner).toBeNull();
+    expect(clearedAfterSuccess?.leaseToken).toBeNull();
+    expect(clearedAfterSuccess?.leaseExpiresAt).toBeNull();
+
+    // 2. Ambiguous and definitive 400 finalizers also clear lease_* on completion
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: reqAmb, sessionId: sessAmb } = await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("504 timeout", { isAmbiguous: true, httpStatus: 504 });
+    };
+    await expect(
+      service.submitTransaction(reqAmb, { channel: "RELAYER", sessionId: sessAmb }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+    const [clearedAfterAmb] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqAmb));
+    expect(clearedAfterAmb?.status).toBe("TIMEOUT");
+    expect(clearedAfterAmb?.leaseOwner).toBeNull();
+    expect(clearedAfterAmb?.leaseToken).toBeNull();
+
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: req400, sessionId: sess400 } = await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Bad XDR", { isAmbiguous: false, httpStatus: 400 });
+    };
+    await expect(
+      service.submitTransaction(req400, { channel: "RELAYER", sessionId: sess400 }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+    const [clearedAfter400] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, req400));
+    expect(clearedAfter400?.status).toBe("FAILED");
+    expect(clearedAfter400?.leaseOwner).toBeNull();
+    expect(clearedAfter400?.leaseToken).toBeNull();
+
+    // 3. API crash after lease acquisition (before or after provider acceptance) -> expired lease taken over by worker
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: reqCrash, sessionId: sessCrash } =
+      await seedReadySigningRequest(service);
+    const crashAttemptId = crypto.randomUUID();
+    const crashIdemKey = crypto.randomUUID();
+    const crashedToken = crypto.randomUUID();
+    await conn.db
+      .update(signingRequests)
+      .set({ status: "SUBMITTED" })
+      .where(eq(signingRequests.id, reqCrash));
+    await conn.db.insert(transactionAttempts).values({
+      id: crashAttemptId,
+      signingRequestId: reqCrash,
+      sessionId: sessCrash,
+      submissionChannel: "RELAYER",
+      status: "SUBMITTED",
+      assembledAuthXdrs: ["AAAA"],
+      idempotencyKey: crashIdemKey,
+      leaseOwner: "api-submit",
+      leaseToken: crashedToken,
+      leaseExpiresAt: sql`NOW() - interval '2 seconds'`,
+    });
+
+    const recoveredHash = "c".repeat(64);
+    workerRelayer.submitSponsored = async (params) => {
+      expect(params.idempotencyKey).toBe(crashIdemKey);
+      return {
+        relayerTransactionId: "oz-crash-recovered-1",
+        txHash: recoveredHash,
+        rawStatus: "confirmed",
+        status: "CONFIRMED",
+      };
+    };
+    const tick = await runWorkerTick({ db: conn.db, rpcClient, relayerClient: workerRelayer });
+    expect(tick.reconciledExecutedRequestIds).toContain(reqCrash);
+  });
+
+  it("PR-R4B: enforces multi-worker race exclusivity, slow-HTTP takeover fencing, duplicate ticks, and lookup-error lease release", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    const connW1 = createDatabase(cfg.databaseUrl);
+    const connW2 = createDatabase(cfg.databaseUrl);
+    try {
+      // Case A: Two workers race to claim one request (real concurrent PostgreSQL pools)
+      const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+      relayerClient.submitSponsored = async () => ({
+        relayerTransactionId: "oz-race-1",
+        txHash: null,
+        rawStatus: "pending",
+        status: "PENDING",
+      });
+      await service.submitTransaction(signingRequestId, { channel: "RELAYER", sessionId });
+
+      let releasePoll!: () => void;
+      const pollGate = new Promise<void>((resolve) => {
+        releasePoll = resolve;
+      });
+      let pollCount = 0;
+      const w1Client = new OpenZeppelinRelayerClient({
+        url: "https://relayer.example.test/v1/transactions",
+      });
+      const w2Client = new OpenZeppelinRelayerClient({
+        url: "https://relayer.example.test/v1/transactions",
+      });
+
+      const pollHandler = async () => {
+        pollCount += 1;
+        await pollGate;
+        return {
+          status: "CONFIRMED" as const,
+          rawStatus: "confirmed",
+          txHash: "d".repeat(64),
+          ledgerNumber: 100_450,
+        };
+      };
+      w1Client.getTransactionStatus = pollHandler;
+      w2Client.getTransactionStatus = pollHandler;
+
+      const tick1Promise = runWorkerTick({
+        db: connW1.db,
+        rpcClient,
+        relayerClient: w1Client,
+        workerId: "worker-1",
+      });
+      // Give worker-1 a brief moment to claim or run concurrently with worker-2
+      const tick2Promise = runWorkerTick({
+        db: connW2.db,
+        rpcClient,
+        relayerClient: w2Client,
+        workerId: "worker-2",
+      });
+
+      // Wait until at least one worker enters getTransactionStatus, then release
+      const deadline = Date.now() + 5_000;
+      while (pollCount === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      releasePoll();
+      const [res1, res2] = await Promise.all([tick1Promise, tick2Promise]);
+      expect(pollCount).toBe(1);
+      expect(
+        res1.reconciledExecutedRequestIds.length + res2.reconciledExecutedRequestIds.length,
+      ).toBe(1);
+
+      // Case B: Slow HTTP lease expiry -> Worker 2 takes over -> stale Worker 1 fenced out (0 rows)
+      await conn.db.delete(smartAccounts);
+      const { signingRequestId: reqSlow, sessionId: sessSlow } =
+        await seedReadySigningRequest(service);
+      await service.submitTransaction(reqSlow, { channel: "RELAYER", sessionId: sessSlow });
+
+      let releaseSlowW1!: () => void;
+      const slowW1Gate = new Promise<void>((resolve) => {
+        releaseSlowW1 = resolve;
+      });
+      let slowW1EnteredResolve!: () => void;
+      const slowW1Entered = new Promise<void>((resolve) => {
+        slowW1EnteredResolve = resolve;
+      });
+
+      w1Client.getTransactionStatus = async () => {
+        slowW1EnteredResolve();
+        await slowW1Gate;
+        return {
+          status: "PENDING",
+          rawStatus: "pending",
+          txHash: null,
+          ledgerNumber: null,
+        };
+      };
+      w2Client.getTransactionStatus = async () => ({
+        status: "CONFIRMED",
+        rawStatus: "confirmed",
+        txHash: "e".repeat(64),
+        ledgerNumber: 100_460,
+      });
+
+      const slowTick1 = runWorkerTick({
+        db: connW1.db,
+        rpcClient,
+        relayerClient: w1Client,
+        workerId: "worker-slow",
+      });
+      await slowW1Entered;
+
+      // Simulate lease expiration while Worker 1 is stalled in HTTP
+      await conn.db
+        .update(transactionAttempts)
+        .set({ leaseExpiresAt: sql`NOW() - interval '1 second'` })
+        .where(eq(transactionAttempts.signingRequestId, reqSlow));
+
+      // Worker 2 takes over expired lease and reconciles EXECUTED
+      const takeoverRes = await runWorkerTick({
+        db: connW2.db,
+        rpcClient,
+        relayerClient: w2Client,
+        workerId: "worker-takeover",
+      });
+      expect(takeoverRes.reconciledExecutedRequestIds).toContain(reqSlow);
+
+      // Stale Worker 1 finishes slow HTTP and attempts Phase 3 -> fenced out cleanly
+      releaseSlowW1();
+      await slowTick1;
+
+      const [slowAttemptAfter] = await conn.db
+        .select()
+        .from(transactionAttempts)
+        .where(eq(transactionAttempts.signingRequestId, reqSlow));
+      expect(slowAttemptAfter?.status).toBe("SUCCESS");
+      expect(slowAttemptAfter?.lastRelayerStatus).toBe("confirmed");
+
+      // Case C: Lookup error releases worker lease promptly so next tick can recover
+      await conn.db.delete(smartAccounts);
+      const { signingRequestId: reqErr, sessionId: sessErr } =
+        await seedReadySigningRequest(service);
+      await service.submitTransaction(reqErr, { channel: "RELAYER", sessionId: sessErr });
+
+      w1Client.getTransactionStatus = async () => {
+        throw new Error("Transient 503");
+      };
+      await runWorkerTick({ db: connW1.db, rpcClient, relayerClient: w1Client, workerId: "w-err" });
+
+      const [afterErr] = await conn.db
+        .select()
+        .from(transactionAttempts)
+        .where(eq(transactionAttempts.signingRequestId, reqErr));
+      expect(afterErr?.leaseToken).toBeNull();
+      expect(afterErr?.leaseExpiresAt).toBeNull();
+    } finally {
+      await connW1.pool.end();
+      await connW2.pool.end();
+    }
+  });
+
+  it("PR-R4B: keeps RPC submission compatible without a Relayer lease and never clears another owner's lease on stale Phase 3", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // 1. RPC failure path (finalizeFailedSubmissionAttemptCommitted without expectedLeaseToken) works cleanly
+    const { signingRequestId: rpcReq, sessionId: rpcSess } = await seedReadySigningRequest(service);
+    const assembled = await service.assembleAuthorization(rpcReq, rpcSess);
+    const simXdr = buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500);
+    const tx = TransactionBuilder.fromXDR(simXdr, Networks.TESTNET);
+    const inv = tx.operations[0] as Operation.InvokeHostFunction;
+    const built = new TransactionBuilder(new Account(Keypair.random().publicKey(), "1"), {
+      fee: "100000",
+      networkPassphrase: Networks.TESTNET,
+    })
+      .addOperation(
+        Operation.invokeHostFunction({
+          func: inv.func,
+          auth: assembled.assembledAuthEntryXdrs.map((a) =>
+            xdr.SorobanAuthorizationEntry.fromXDR(a, "base64"),
+          ),
+        }),
+      )
+      .setTimeout(300)
+      .build();
+
+    rpcClient.sendSignedTransactionAndPoll = async () => {
+      throw new Error("RPC network error");
+    };
+    await expect(
+      service.submitTransaction(rpcReq, {
+        channel: "RPC",
+        sessionId: rpcSess,
+        signedTransactionXdr: built.toXDR(),
+      }),
+    ).rejects.toThrow("RPC network error");
+
+    const [rpcAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, rpcReq));
+    expect(rpcAttempt?.status).toBe("FAILED");
+
+    // 2. Stale API Phase 3 / ambiguous / 400 finalizer does NOT clear a worker's newer lease_token
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: takeReq, sessionId: takeSess } =
+      await seedReadySigningRequest(service);
+    let releaseApi!: () => void;
+    const apiGate = new Promise<void>((resolve) => {
+      releaseApi = resolve;
+    });
+    let apiEnteredResolve!: () => void;
+    const apiEntered = new Promise<void>((resolve) => {
+      apiEnteredResolve = resolve;
+    });
+    relayerClient.submitSponsored = async () => {
+      apiEnteredResolve();
+      await apiGate;
+      return {
+        relayerTransactionId: "oz-stale-api",
+        txHash: null,
+        rawStatus: "pending",
+        status: "PENDING",
+      };
+    };
+
+    const apiPromise = service.submitTransaction(takeReq, {
+      channel: "RELAYER",
+      sessionId: takeSess,
+    });
+    await apiEntered;
+
+    const workerLeaseToken = crypto.randomUUID();
+    await conn.db
+      .update(transactionAttempts)
+      .set({
+        leaseOwner: "worker-new",
+        leaseToken: workerLeaseToken,
+        leaseExpiresAt: sql`NOW() + interval '30 seconds'`,
+      })
+      .where(eq(transactionAttempts.signingRequestId, takeReq));
+
+    releaseApi();
+    await apiPromise;
+
+    const [attemptAfterStaleApi] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, takeReq));
+    expect(attemptAfterStaleApi?.leaseOwner).toBe("worker-new");
+    expect(attemptAfterStaleApi?.leaseToken).toBe(workerLeaseToken);
+    expect(attemptAfterStaleApi?.relayerTransactionId).toBeNull();
   });
 });
