@@ -9,7 +9,10 @@ import {
   type QuorumDb,
 } from "../database/index.js";
 import type { StellarRpcClient, TransactionLookupOutcome } from "../integrations/stellar/index.js";
-import type { OpenZeppelinRelayerClient } from "../integrations/openzeppelin/index.js";
+import {
+  OpenZeppelinRelayerClient,
+  RelayerSubmissionError,
+} from "../integrations/openzeppelin/index.js";
 import type { AuthDigestScheme } from "../shared/types.js";
 
 export interface WorkerTickResult {
@@ -232,12 +235,22 @@ async function reconcileSubmittedRequests(params: {
 
     const trimmedTxHash = latestAttempt?.txHash?.trim() ?? "";
     const trimmedRelayerTxId = latestAttempt?.relayerTransactionId?.trim() ?? "";
-    const relayerPollIdentifier = trimmedRelayerTxId || trimmedTxHash;
+    const trimmedIdempotencyKey = latestAttempt?.idempotencyKey?.trim() ?? "";
+    let relayerPollIdentifier = trimmedRelayerTxId || trimmedTxHash;
     const isRelayerAttempt = latestAttempt?.submissionChannel === "RELAYER";
+    const canIdempotentRecover =
+      isRelayerAttempt &&
+      Boolean(params.relayerClient) &&
+      relayerPollIdentifier.length === 0 &&
+      trimmedIdempotencyKey.length > 0 &&
+      Boolean(latestAttempt?.sessionId);
+
     if (
       !latestAttempt ||
       (latestAttempt.status !== "SUBMITTED" && latestAttempt.status !== "TIMEOUT") ||
-      (isRelayerAttempt ? relayerPollIdentifier.length === 0 : trimmedTxHash.length === 0)
+      (isRelayerAttempt
+        ? relayerPollIdentifier.length === 0 && !canIdempotentRecover
+        : trimmedTxHash.length === 0)
     ) {
       continue;
     }
@@ -245,10 +258,63 @@ async function reconcileSubmittedRequests(params: {
     let lookupOutcome: TransactionLookupOutcome;
     let resolvedTxHash = trimmedTxHash;
     let reconciledRelayerStatus: string | null = null;
+    let recoveredRelayerTxId: string | null = null;
     try {
-      if (isRelayerAttempt && params.relayerClient) {
-        const relayerStatus =
-          await params.relayerClient.getTransactionStatus(relayerPollIdentifier);
+      if (isRelayerAttempt && params.relayerClient && relayerPollIdentifier.length === 0) {
+        // Crash/timeout recovery before relayerTransactionId was persisted: re-submit idempotently
+        // using the persisted idempotencyKey and assembled session XDRs rather than creating a new attempt.
+        const [sessionRow] = await params.db
+          .select({ lastAssembledAuthXdrs: signingSessions.lastAssembledAuthXdrs })
+          .from(signingSessions)
+          .where(eq(signingSessions.id, latestAttempt.sessionId!))
+          .limit(1);
+        const authXdrs = Array.isArray(sessionRow?.lastAssembledAuthXdrs)
+          ? (sessionRow.lastAssembledAuthXdrs as string[])
+          : null;
+        if (!authXdrs || authXdrs.length === 0) {
+          continue;
+        }
+        try {
+          const recovered = await params.relayerClient.submitSponsored({
+            func: submittedRequest.hostFunctionXdr,
+            auth: authXdrs,
+            idempotencyKey: trimmedIdempotencyKey,
+            correlationId: latestAttempt.id,
+          });
+          recoveredRelayerTxId = recovered.relayerTransactionId;
+          relayerPollIdentifier = recovered.relayerTransactionId;
+          reconciledRelayerStatus = recovered.rawStatus || recovered.status;
+          if (recovered.txHash) {
+            resolvedTxHash = recovered.txHash;
+          }
+          if (recovered.status === "CONFIRMED") {
+            lookupOutcome = { status: "SUCCESS", ledgerNumber: null };
+          } else if (recovered.status === "FAILED") {
+            lookupOutcome = {
+              status: "FAILED",
+              ledgerNumber: null,
+              errorMessage: "Relayer FAILED",
+            };
+          } else {
+            lookupOutcome = { status: "NOT_FOUND", ledgerNumber: null };
+          }
+        } catch (recoveryError) {
+          if (recoveryError instanceof RelayerSubmissionError && !recoveryError.isAmbiguous) {
+            reconciledRelayerStatus = "rejected";
+            lookupOutcome = {
+              status: "FAILED",
+              ledgerNumber: null,
+              errorMessage: recoveryError.message,
+            };
+          } else {
+            throw recoveryError;
+          }
+        }
+      } else if (isRelayerAttempt && params.relayerClient) {
+        const relayerStatus = await params.relayerClient.getTransactionStatus(
+          relayerPollIdentifier,
+          { correlationId: latestAttempt.id },
+        );
         reconciledRelayerStatus = relayerStatus.rawStatus || relayerStatus.status;
         const relayerResolvedHash = relayerStatus.txHash?.trim();
         if (relayerResolvedHash) {
@@ -296,13 +362,33 @@ async function reconcileSubmittedRequests(params: {
       minExpirationLedger: submittedRequest.minExpirationLedger,
     });
     if (!resolvedTransition) {
-      if (isRelayerAttempt && reconciledRelayerStatus) {
-        await persistPendingRelayerCheck({
-          db: params.db,
-          attemptId: latestAttempt.id,
-          relayerStatus: reconciledRelayerStatus,
-          resolvedTxHash: resolvedTxHash || undefined,
-        });
+      if (isRelayerAttempt && (reconciledRelayerStatus || recoveredRelayerTxId)) {
+        if (recoveredRelayerTxId) {
+          const checkTimestamp = new Date();
+          await params.db
+            .update(transactionAttempts)
+            .set({
+              relayerTransactionId: recoveredRelayerTxId,
+              ...(resolvedTxHash ? { txHash: resolvedTxHash } : {}),
+              status: "SUBMITTED",
+              lastRelayerStatus: reconciledRelayerStatus ?? "pending",
+              lastReconciledAt: checkTimestamp,
+              updatedAt: checkTimestamp,
+            })
+            .where(
+              and(
+                eq(transactionAttempts.id, latestAttempt.id),
+                inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+              ),
+            );
+        } else if (reconciledRelayerStatus) {
+          await persistPendingRelayerCheck({
+            db: params.db,
+            attemptId: latestAttempt.id,
+            relayerStatus: reconciledRelayerStatus,
+            resolvedTxHash: resolvedTxHash || undefined,
+          });
+        }
       }
       continue;
     }
@@ -323,6 +409,7 @@ async function reconcileSubmittedRequests(params: {
       await databaseTransaction
         .update(transactionAttempts)
         .set({
+          ...(recoveredRelayerTxId ? { relayerTransactionId: recoveredRelayerTxId } : {}),
           txHash: resolvedTxHash || null,
           ...(reconciledRelayerStatus
             ? {

@@ -63,9 +63,10 @@ import {
   writeAuthPayload,
   type ContractSigner,
 } from "../integrations/stellar/index.js";
-import type {
+import {
   OpenZeppelinRelayerClient,
-  RelayerSubmitResult,
+  RelayerSubmissionError,
+  type RelayerSubmitResult,
 } from "../integrations/openzeppelin/index.js";
 import { evaluateAccountWasmDrift } from "../workers/expiration-worker.js";
 
@@ -103,6 +104,7 @@ type SubmissionClaimTransactionResult =
   | {
       expired: false;
       attemptId: string;
+      idempotencyKey: string | null;
       hostFunctionXdr: string;
       assembledAuthEntryXdrs: string[];
       feePayerAddress: string | null;
@@ -1739,6 +1741,23 @@ export class CoSigningService {
           );
         }
 
+        const activeInFlightAttempts = await transaction
+          .select({ id: transactionAttempts.id })
+          .from(transactionAttempts)
+          .where(
+            and(
+              eq(transactionAttempts.signingRequestId, signingRequestId),
+              inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+            ),
+          )
+          .limit(1);
+
+        if (activeInFlightAttempts.length > 0) {
+          throw new ConflictError(
+            `Cannot retry signing request ${signingRequestId} while an active or timed-out attempt is pending reconciliation`,
+          );
+        }
+
         if (latestLedger >= lockedRequest.minExpirationLedger) {
           return {
             expired: true,
@@ -1961,6 +1980,49 @@ export class CoSigningService {
    * Finalizes a claimed SUBMITTED transaction attempt as FAILED when an unexpected
    * transport error aborts broadcast before an on-chain status outcome is received.
    */
+  private async markRelayerAttemptAmbiguousCommitted(
+    signingRequestId: string,
+    attemptId: string,
+    idempotencyKey: string | null,
+    errorMessage: string,
+  ): Promise<void> {
+    await this.db.transaction(async (databaseTransaction) => {
+      const now = new Date();
+      await databaseTransaction
+        .update(transactionAttempts)
+        .set({
+          status: "TIMEOUT",
+          lastRelayerStatus: "unknown_outcome",
+          lastReconciledAt: now,
+          errorMessage: errorMessage.slice(0, 500),
+          updatedAt: now,
+        })
+        .where(
+          and(eq(transactionAttempts.id, attemptId), eq(transactionAttempts.status, "SUBMITTED")),
+        );
+
+      await databaseTransaction
+        .update(signingRequests)
+        .set({
+          status: "SUBMITTED",
+          updatedAt: now,
+        })
+        .where(eq(signingRequests.id, signingRequestId));
+
+      await appendAuditEvent(databaseTransaction, {
+        entityType: "TRANSACTION_ATTEMPT",
+        entityId: signingRequestId,
+        eventType: "TRANSACTION_TIMEOUT_RELAYER",
+        actor: "relayer",
+        payload: {
+          attemptId,
+          idempotencyKey,
+          errorMessage: errorMessage.slice(0, 500),
+        },
+      });
+    });
+  }
+
   private async finalizeFailedSubmissionAttemptCommitted(
     signingRequestId: string,
     attemptId: string,
@@ -2095,6 +2157,7 @@ export class CoSigningService {
         return {
           expired: false,
           attemptId,
+          idempotencyKey,
           hostFunctionXdr: assemblyResult.hostFunctionXdr,
           assembledAuthEntryXdrs: assemblyResult.assembledAuthEntryXdrs,
           feePayerAddress,
@@ -2122,16 +2185,33 @@ export class CoSigningService {
         relayerResponse = await this.relayerClient!.submitSponsored({
           func: claimTransactionResult.hostFunctionXdr,
           auth: claimTransactionResult.assembledAuthEntryXdrs,
+          idempotencyKey: claimTransactionResult.idempotencyKey ?? undefined,
+          correlationId: claimTransactionResult.attemptId,
         });
       } catch (broadcastError) {
         const transportErrorMessage =
           broadcastError instanceof Error ? broadcastError.message : String(broadcastError);
-        await this.finalizeFailedSubmissionAttemptCommitted(
-          signingRequestId,
-          claimTransactionResult.attemptId,
-          "relayer",
-          transportErrorMessage,
-        );
+        const isAmbiguous =
+          broadcastError instanceof RelayerSubmissionError
+            ? broadcastError.isAmbiguous
+            : !(broadcastError instanceof QuorumError && broadcastError.statusCode < 500);
+
+        if (isAmbiguous) {
+          await this.markRelayerAttemptAmbiguousCommitted(
+            signingRequestId,
+            claimTransactionResult.attemptId,
+            claimTransactionResult.idempotencyKey,
+            transportErrorMessage,
+          );
+        } else {
+          await this.finalizeFailedSubmissionAttemptCommitted(
+            signingRequestId,
+            claimTransactionResult.attemptId,
+            "relayer",
+            transportErrorMessage,
+          );
+        }
+
         if (broadcastError instanceof QuorumError) {
           throw broadcastError;
         }

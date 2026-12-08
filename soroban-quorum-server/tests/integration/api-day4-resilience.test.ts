@@ -387,7 +387,15 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
         method: "GET",
         url: `/v1/signing-requests/${created.id}`,
       });
-      expect(detailRes.json().status).toBe("FAILED");
+      expect(detailRes.json().status).toBe("SUBMITTED");
+
+      // Reconcile-before-retry: /retry must be rejected while TIMEOUT attempt is pending reconciliation
+      const retryRes = await application.inject({
+        method: "POST",
+        url: `/v1/signing-requests/${created.id}/retry`,
+        payload: { reason: "Attempt blind retry during timeout" },
+      });
+      expect(retryRes.statusCode).toBe(409);
     } finally {
       globalThis.fetch = originalFetch;
       await application.close();
