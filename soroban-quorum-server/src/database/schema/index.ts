@@ -152,6 +152,7 @@ export const transactionAttempts = pgTable("transaction_attempts", {
   status: text("status").$type<TransactionAttemptStatus>().notNull(),
   feePayerAddress: text("fee_payer_address"),
   assembledTxXdr: text("assembled_tx_xdr"),
+  assembledAuthXdrs: jsonb("assembled_auth_xdrs").$type<string[] | null>(),
   txHash: text("tx_hash"),
   relayerTransactionId: text("relayer_transaction_id"),
   idempotencyKey: text("idempotency_key"),

@@ -238,12 +238,14 @@ async function reconcileSubmittedRequests(params: {
     const trimmedIdempotencyKey = latestAttempt?.idempotencyKey?.trim() ?? "";
     let relayerPollIdentifier = trimmedRelayerTxId || trimmedTxHash;
     const isRelayerAttempt = latestAttempt?.submissionChannel === "RELAYER";
+    const hasAttemptAuthXdrs =
+      Array.isArray(latestAttempt?.assembledAuthXdrs) && latestAttempt.assembledAuthXdrs.length > 0;
     const canIdempotentRecover =
       isRelayerAttempt &&
       Boolean(params.relayerClient) &&
       relayerPollIdentifier.length === 0 &&
       trimmedIdempotencyKey.length > 0 &&
-      Boolean(latestAttempt?.sessionId);
+      (hasAttemptAuthXdrs || Boolean(latestAttempt?.sessionId));
 
     if (
       !latestAttempt ||
@@ -262,15 +264,20 @@ async function reconcileSubmittedRequests(params: {
     try {
       if (isRelayerAttempt && params.relayerClient && relayerPollIdentifier.length === 0) {
         // Crash/timeout recovery before relayerTransactionId was persisted: re-submit idempotently
-        // using the persisted idempotencyKey and assembled session XDRs rather than creating a new attempt.
-        const [sessionRow] = await params.db
-          .select({ lastAssembledAuthXdrs: signingSessions.lastAssembledAuthXdrs })
-          .from(signingSessions)
-          .where(eq(signingSessions.id, latestAttempt.sessionId!))
-          .limit(1);
-        const authXdrs = Array.isArray(sessionRow?.lastAssembledAuthXdrs)
-          ? (sessionRow.lastAssembledAuthXdrs as string[])
+        // using the persisted idempotencyKey and durable attempt auth XDRs (falling back to session XDRs for legacy rows).
+        let authXdrs: string[] | null = hasAttemptAuthXdrs
+          ? (latestAttempt.assembledAuthXdrs as string[])
           : null;
+        if (!authXdrs && latestAttempt.sessionId) {
+          const [sessionRow] = await params.db
+            .select({ lastAssembledAuthXdrs: signingSessions.lastAssembledAuthXdrs })
+            .from(signingSessions)
+            .where(eq(signingSessions.id, latestAttempt.sessionId))
+            .limit(1);
+          authXdrs = Array.isArray(sessionRow?.lastAssembledAuthXdrs)
+            ? (sessionRow.lastAssembledAuthXdrs as string[])
+            : null;
+        }
         if (!authXdrs || authXdrs.length === 0) {
           continue;
         }
