@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   mapRelayerStatus,
   OpenZeppelinRelayerClient,
+  RelayerSubmissionError,
 } from "../../src/integrations/openzeppelin/index.js";
-import { BlockchainSubmissionError, ValidationError } from "../../src/shared/errors.js";
+import { ValidationError } from "../../src/shared/errors.js";
 
 describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () => {
   const originalFetch = globalThis.fetch;
@@ -181,8 +182,98 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
           });
         })) as typeof fetch;
       await expect(client.submitSponsored({ func: "AAAA", auth: [] })).rejects.toBeInstanceOf(
-        BlockchainSubmissionError,
+        RelayerSubmissionError,
       );
+    });
+
+    it("forwards Idempotency-Key & X-Correlation-Id, handles 409 recovery/conflict, 429 Retry-After, and tracks metrics", async () => {
+      let capturedHeaders: Record<string, string> = {};
+      globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+        capturedHeaders = (init?.headers as Record<string, string>) ?? {};
+        return new Response(JSON.stringify({ data: { id: "oz-idem-1", status: "pending" } }), {
+          status: 200,
+        });
+      }) as typeof fetch;
+
+      const client = new OpenZeppelinRelayerClient({
+        url: "https://channels.example.test/testnet",
+        apiKey: "secret-key",
+      });
+
+      await client.submitSponsored({
+        func: "AAAA",
+        auth: [],
+        idempotencyKey: "idem-key-123",
+        correlationId: "attempt-corr-456",
+      });
+      expect(capturedHeaders["Idempotency-Key"]).toBe("idem-key-123");
+      expect(capturedHeaders["X-Correlation-Id"]).toBe("attempt-corr-456");
+
+      // 409 with existing record recovers relayerTransactionId cleanly
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ data: { id: "oz-existing-409", hash: "f".repeat(64), status: "sent" } }),
+          { status: 409 },
+        )) as typeof fetch;
+      const recovered = await client.submitSponsored({
+        func: "AAAA",
+        auth: [],
+        idempotencyKey: "idem-key-123",
+      });
+      expect(recovered).toEqual({
+        relayerTransactionId: "oz-existing-409",
+        txHash: "f".repeat(64),
+        rawStatus: "sent",
+        status: "PROCESSING",
+      });
+
+      // 409 without record throws ambiguous RelayerSubmissionError
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "Duplicate in flight" }), {
+          status: 409,
+        })) as typeof fetch;
+      try {
+        await client.submitSponsored({ func: "AAAA", auth: [], idempotencyKey: "idem-key-123" });
+        expect.unreachable("Expected 409 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(true);
+        expect((err as RelayerSubmissionError).httpStatus).toBe(409);
+      }
+
+      // 429 with Retry-After throws ambiguous RelayerSubmissionError with retryAfterMs
+      globalThis.fetch = (async () =>
+        new Response("Rate limit", {
+          status: 429,
+          headers: { "Retry-After": "12" },
+        })) as typeof fetch;
+      try {
+        await client.submitSponsored({ func: "AAAA", auth: [] });
+        expect.unreachable("Expected 429 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(true);
+        expect((err as RelayerSubmissionError).httpStatus).toBe(429);
+        expect((err as RelayerSubmissionError).retryAfterMs).toBe(12_000);
+      }
+
+      // 400 rejection is NOT ambiguous
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "Bad XDR" }), { status: 400 })) as typeof fetch;
+      try {
+        await client.submitSponsored({ func: "AAAA", auth: [] });
+        expect.unreachable("Expected 400 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(false);
+      }
+
+      const metrics = client.getMetricsSnapshot();
+      expect(metrics.submissionAttempts).toBe(5);
+      expect(metrics.submissionAccepted).toBe(2);
+      expect(metrics.duplicateConflicts).toBe(2);
+      expect(metrics.rateLimitedCount).toBe(1);
+      expect(metrics.ambiguousOutcomes).toBe(3);
     });
   });
 

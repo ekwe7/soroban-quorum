@@ -22,7 +22,10 @@ import {
   transactionAttempts,
   type DatabaseConnection,
 } from "../../src/database/index.js";
-import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
+import {
+  OpenZeppelinRelayerClient,
+  RelayerSubmissionError,
+} from "../../src/integrations/openzeppelin/index.js";
 import { StellarRpcClient } from "../../src/integrations/stellar/index.js";
 import {
   CoSigningService,
@@ -730,5 +733,110 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     expect(finalAttempt?.status).toBe("SUCCESS");
     expect(finalAttempt?.lastRelayerStatus).toBe("confirmed");
     expect(finalAttempt?.txHash).toBe(finalHash);
+  });
+
+  it("PR-R3: transitions ambiguous timeout to TIMEOUT, blocks /retry, and reconciles via idempotencyKey without duplicate submit", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+
+    const submittedIdempotencyKeys: string[] = [];
+    relayerClient.submitSponsored = async (params) => {
+      if (params.idempotencyKey) {
+        submittedIdempotencyKeys.push(params.idempotencyKey);
+      }
+      throw new RelayerSubmissionError("Timeout after relayer received request", {
+        isAmbiguous: true,
+      });
+    };
+
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+
+    await expect(
+      service.submitTransaction(signingRequestId, { channel: "RELAYER", sessionId }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    expect(submittedIdempotencyKeys).toHaveLength(1);
+    const firstIdempotencyKey = submittedIdempotencyKeys[0]!;
+
+    // Request stays SUBMITTED and attempt is TIMEOUT (reconcile-before-retry blocks /retry)
+    const [reqAfterTimeout] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, signingRequestId));
+    expect(reqAfterTimeout?.status).toBe("SUBMITTED");
+
+    const [attemptAfterTimeout] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+    expect(attemptAfterTimeout?.status).toBe("TIMEOUT");
+    expect(attemptAfterTimeout?.lastRelayerStatus).toBe("unknown_outcome");
+
+    await expect(
+      service.reopenFailedSigningRequest(signingRequestId, { reason: "Unsafe blind retry" }),
+    ).rejects.toBeInstanceOf(ConflictError);
+
+    // Worker recovers relayerTransactionId using the SAME idempotencyKey, then polls to EXECUTED
+    const recoveredRelayerId = "oz-recovered-from-timeout-01";
+    const confirmedHash = "8".repeat(64);
+    relayerClient.submitSponsored = async (params) => {
+      if (params.idempotencyKey) {
+        submittedIdempotencyKeys.push(params.idempotencyKey);
+      }
+      return {
+        relayerTransactionId: recoveredRelayerId,
+        txHash: null,
+        rawStatus: "submitted",
+        status: "PROCESSING",
+      };
+    };
+    relayerClient.getTransactionStatus = async (id) => {
+      expect(id).toBe(recoveredRelayerId);
+      return {
+        status: "CONFIRMED",
+        rawStatus: "confirmed",
+        txHash: confirmedHash,
+        ledgerNumber: 100_444,
+      };
+    };
+
+    // Tick 1: recovers relayerTransactionId using identical idempotencyKey
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(submittedIdempotencyKeys).toEqual([firstIdempotencyKey, firstIdempotencyKey]);
+
+    // Tick 2: polls by recoveredRelayerId -> EXECUTED
+    const tick2 = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tick2.reconciledExecutedRequestIds).toContain(signingRequestId);
+
+    const attempts = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.relayerTransactionId).toBe(recoveredRelayerId);
+    expect(attempts[0]?.txHash).toBe(confirmedHash);
+    expect(attempts[0]?.status).toBe("SUCCESS");
+
+    // Definitive 400 rejection marks FAILED immediately and allows /retry
+    await conn.db.delete(smartAccounts);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Invalid XDR", { isAmbiguous: false, httpStatus: 400 });
+    };
+    const { signingRequestId: req2, sessionId: sess2 } = await seedReadySigningRequest(service);
+    await expect(
+      service.submitTransaction(req2, { channel: "RELAYER", sessionId: sess2 }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+    const reopened = await service.reopenFailedSigningRequest(req2, {
+      reason: "Fix XDR after definitive 400",
+    });
+    expect(reopened.status).toBe("READY");
   });
 });

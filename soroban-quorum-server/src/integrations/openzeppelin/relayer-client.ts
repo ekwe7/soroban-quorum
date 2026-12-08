@@ -12,8 +12,15 @@ export type RelayerTransactionStatus =
   "PENDING" | "PROCESSING" | "CONFIRMED" | "FAILED" | "UNKNOWN";
 
 export type RelayerSubmitInput =
-  | { func: string; auth: string[] }
-  | { transactionXdr: string; network: string; feeBump?: boolean; maxFee?: number };
+  | { func: string; auth: string[]; idempotencyKey?: string; correlationId?: string }
+  | {
+      transactionXdr: string;
+      network: string;
+      feeBump?: boolean;
+      maxFee?: number;
+      idempotencyKey?: string;
+      correlationId?: string;
+    };
 
 export interface RelayerSubmitResult {
   relayerTransactionId: string;
@@ -28,6 +35,38 @@ export interface RelayerTransactionStatusOutcome {
   txHash: string | null;
   ledgerNumber: number | null;
   errorMessage?: string;
+}
+
+export interface RelayerMetricsSnapshot {
+  submissionAttempts: number;
+  submissionAccepted: number;
+  ambiguousOutcomes: number;
+  reconciliationAttempts: number;
+  duplicateConflicts: number;
+  rateLimitedCount: number;
+  relayerErrors: number;
+}
+
+export class RelayerSubmissionError extends BlockchainSubmissionError {
+  readonly isAmbiguous: boolean;
+  readonly httpStatus?: number;
+  readonly retryAfterMs?: number;
+
+  constructor(
+    message: string,
+    opts: {
+      isAmbiguous: boolean;
+      httpStatus?: number;
+      retryAfterMs?: number;
+      details?: Record<string, unknown>;
+    },
+  ) {
+    super(message, opts.details);
+    this.name = "RelayerSubmissionError";
+    this.isAmbiguous = opts.isAmbiguous;
+    this.httpStatus = opts.httpStatus;
+    this.retryAfterMs = opts.retryAfterMs;
+  }
 }
 
 const relayerTransactionRecordSchema = z
@@ -121,12 +160,36 @@ function extractRelayerErrorDetail(rawText: string): string {
   return trimmed.slice(0, 300);
 }
 
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+  if (!headerValue) return undefined;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return undefined;
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
 export class OpenZeppelinRelayerClient {
   readonly url: string;
   readonly submitUrl: string;
   readonly statusBaseUrl: string;
   readonly timeoutMs: number;
   private readonly apiKey?: string;
+  private readonly metrics: RelayerMetricsSnapshot = {
+    submissionAttempts: 0,
+    submissionAccepted: 0,
+    ambiguousOutcomes: 0,
+    reconciliationAttempts: 0,
+    duplicateConflicts: 0,
+    rateLimitedCount: 0,
+    relayerErrors: 0,
+  };
 
   constructor(cfg: RelayerSubmissionConfig) {
     this.url = cfg.url.replace(/\/+$/, "");
@@ -144,26 +207,42 @@ export class OpenZeppelinRelayerClient {
     }
   }
 
-  private buildHeaders(includeJsonContentType: boolean): Record<string, string> {
+  getMetricsSnapshot(): RelayerMetricsSnapshot {
+    return { ...this.metrics };
+  }
+
+  private buildHeaders(opts: {
+    includeJsonContentType: boolean;
+    idempotencyKey?: string;
+    correlationId?: string;
+  }): Record<string, string> {
     const headers: Record<string, string> = {
       Accept: "application/json",
     };
-    if (includeJsonContentType) {
+    if (opts.includeJsonContentType) {
       headers["Content-Type"] = "application/json";
     }
     if (this.apiKey) {
       headers.Authorization = `Bearer ${this.apiKey}`;
+    }
+    if (opts.idempotencyKey?.trim()) {
+      headers["Idempotency-Key"] = opts.idempotencyKey.trim();
+    }
+    if (opts.correlationId?.trim()) {
+      headers["X-Correlation-Id"] = opts.correlationId.trim();
     }
     return headers;
   }
 
   /**
    * Submits a Soroban transaction via OpenZeppelin Channels (`{ func, auth }`) or
-   * Relayer REST API (`{ transaction_xdr, network, fee_bump }`).
-   * Validates that a distinct relayer transaction ID (`data.id` or `transactionId`) is returned
-   * and never fabricates a Stellar `txHash` from the relayer ID.
+   * Relayer REST API (`{ transaction_xdr, network, fee_bump }`), forwarding `Idempotency-Key`
+   * and classifying ambiguous outcomes (timeout, network error, 409, 429, 5xx) separately
+   * from definitive client rejections (400/401/403/422).
    */
   async submitSponsored(params: RelayerSubmitInput): Promise<RelayerSubmitResult> {
+    this.metrics.submissionAttempts += 1;
+
     const requestPayload =
       "func" in params
         ? { func: params.func, auth: params.auth }
@@ -178,34 +257,89 @@ export class OpenZeppelinRelayerClient {
     try {
       res = await fetch(this.submitUrl, {
         method: "POST",
-        headers: this.buildHeaders(true),
+        headers: this.buildHeaders({
+          includeJsonContentType: true,
+          idempotencyKey: params.idempotencyKey,
+          correlationId: params.correlationId,
+        }),
         body: JSON.stringify(requestPayload),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (networkError) {
+      this.metrics.ambiguousOutcomes += 1;
+      this.metrics.relayerErrors += 1;
       const errorMessage =
         networkError instanceof Error ? networkError.message : String(networkError);
-      throw new BlockchainSubmissionError(
+      throw new RelayerSubmissionError(
         `OpenZeppelin Relayer submission failed: ${errorMessage.slice(0, 300)}`,
+        { isAmbiguous: true },
       );
     }
 
     if (!res.ok) {
+      this.metrics.relayerErrors += 1;
       const rawText = await res.text().catch(() => "");
       const detail = extractRelayerErrorDetail(rawText);
       const suffix = detail ? `: ${detail}` : "";
-      if (res.status === 401 || res.status === 403) {
-        throw new BlockchainSubmissionError(
-          `OpenZeppelin Relayer authentication failed (HTTP ${res.status})${suffix}`,
+
+      if (res.status === 409) {
+        this.metrics.duplicateConflicts += 1;
+        this.metrics.ambiguousOutcomes += 1;
+        // If the relayer returned an existing transaction record on 409, recover it cleanly.
+        try {
+          const parsed409 = relayerEnvelopeSchema.safeParse(JSON.parse(rawText));
+          if (parsed409.success) {
+            const record409 = parsed409.data.data ?? parsed409.data;
+            const existingId = record409.id ?? record409.transactionId;
+            if (existingId) {
+              const mapped409 = mapRelayerStatus(record409.status ?? "pending");
+              this.metrics.submissionAccepted += 1;
+              return {
+                relayerTransactionId: existingId,
+                txHash: record409.hash ?? record409.txHash ?? null,
+                rawStatus: mapped409.rawStatus,
+                status: mapped409.status,
+              };
+            }
+          }
+        } catch {
+          // 409 body did not contain JSON transaction record; fall through to ambiguous error.
+        }
+        throw new RelayerSubmissionError(
+          `OpenZeppelin Relayer idempotency conflict (HTTP 409)${suffix}`,
+          { isAmbiguous: true, httpStatus: 409 },
         );
       }
+
       if (res.status === 429) {
-        throw new BlockchainSubmissionError(
-          `OpenZeppelin Relayer rate limited (HTTP 429)${suffix}`,
+        this.metrics.rateLimitedCount += 1;
+        this.metrics.ambiguousOutcomes += 1;
+        const retryAfterMs = parseRetryAfterMs(res.headers.get("retry-after"));
+        throw new RelayerSubmissionError(`OpenZeppelin Relayer rate limited (HTTP 429)${suffix}`, {
+          isAmbiguous: true,
+          httpStatus: 429,
+          retryAfterMs,
+        });
+      }
+
+      if (res.status >= 500) {
+        this.metrics.ambiguousOutcomes += 1;
+        throw new RelayerSubmissionError(
+          `OpenZeppelin Relayer returned HTTP ${res.status}${suffix}`,
+          { isAmbiguous: true, httpStatus: res.status },
         );
       }
-      throw new BlockchainSubmissionError(
+
+      if (res.status === 401 || res.status === 403) {
+        throw new RelayerSubmissionError(
+          `OpenZeppelin Relayer authentication failed (HTTP ${res.status})${suffix}`,
+          { isAmbiguous: false, httpStatus: res.status },
+        );
+      }
+
+      throw new RelayerSubmissionError(
         `OpenZeppelin Relayer returned HTTP ${res.status}${suffix}`,
+        { isAmbiguous: false, httpStatus: res.status },
       );
     }
 
@@ -213,26 +347,38 @@ export class OpenZeppelinRelayerClient {
     try {
       rawJson = await res.json();
     } catch {
-      throw new BlockchainSubmissionError("OpenZeppelin Relayer returned malformed JSON response");
+      this.metrics.ambiguousOutcomes += 1;
+      this.metrics.relayerErrors += 1;
+      throw new RelayerSubmissionError("OpenZeppelin Relayer returned malformed JSON response", {
+        isAmbiguous: true,
+        httpStatus: res.status,
+      });
     }
 
     const parsed = relayerEnvelopeSchema.safeParse(rawJson);
     if (!parsed.success) {
-      throw new BlockchainSubmissionError(
+      this.metrics.ambiguousOutcomes += 1;
+      this.metrics.relayerErrors += 1;
+      throw new RelayerSubmissionError(
         "OpenZeppelin Relayer returned malformed submission response",
+        { isAmbiguous: true, httpStatus: res.status },
       );
     }
 
     const record = parsed.data.data ?? parsed.data;
     const relayerTransactionId = record.id ?? record.transactionId;
     if (!relayerTransactionId) {
-      throw new BlockchainSubmissionError(
+      this.metrics.ambiguousOutcomes += 1;
+      this.metrics.relayerErrors += 1;
+      throw new RelayerSubmissionError(
         "OpenZeppelin Relayer response did not include relayer transaction ID",
+        { isAmbiguous: true, httpStatus: res.status },
       );
     }
 
     const txHash = record.hash ?? record.txHash ?? null;
     const mappedStatus = mapRelayerStatus(record.status ?? "pending");
+    this.metrics.submissionAccepted += 1;
 
     return {
       relayerTransactionId,
@@ -249,21 +395,27 @@ export class OpenZeppelinRelayerClient {
    */
   async getTransactionStatus(
     relayerTransactionId: string,
+    opts?: { correlationId?: string },
   ): Promise<RelayerTransactionStatusOutcome> {
     const trimmedId = relayerTransactionId.trim();
     if (!trimmedId) {
       throw new ValidationError("relayerTransactionId is required for status lookup");
     }
 
+    this.metrics.reconciliationAttempts += 1;
     const statusUrl = `${this.statusBaseUrl}/${encodeURIComponent(trimmedId)}`;
     let response: Response;
     try {
       response = await fetch(statusUrl, {
         method: "GET",
-        headers: this.buildHeaders(false),
+        headers: this.buildHeaders({
+          includeJsonContentType: false,
+          correlationId: opts?.correlationId,
+        }),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch (networkError) {
+      this.metrics.relayerErrors += 1;
       const errorMessage =
         networkError instanceof Error ? networkError.message : String(networkError);
       throw new BlockchainSubmissionError(
@@ -281,6 +433,7 @@ export class OpenZeppelinRelayerClient {
     }
 
     if (!response.ok) {
+      this.metrics.relayerErrors += 1;
       const rawText = await response.text().catch(() => "");
       const detail = extractRelayerErrorDetail(rawText);
       const suffix = detail ? `: ${detail}` : "";
@@ -290,8 +443,11 @@ export class OpenZeppelinRelayerClient {
         );
       }
       if (response.status === 429) {
-        throw new BlockchainSubmissionError(
+        this.metrics.rateLimitedCount += 1;
+        const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+        throw new RelayerSubmissionError(
           `OpenZeppelin Relayer status check rate limited (HTTP 429)${suffix}`,
+          { isAmbiguous: true, httpStatus: 429, retryAfterMs },
         );
       }
       throw new BlockchainSubmissionError(
@@ -303,6 +459,7 @@ export class OpenZeppelinRelayerClient {
     try {
       rawJson = await response.json();
     } catch {
+      this.metrics.relayerErrors += 1;
       throw new BlockchainSubmissionError(
         "OpenZeppelin Relayer status check returned malformed JSON response",
       );
@@ -310,6 +467,7 @@ export class OpenZeppelinRelayerClient {
 
     const parsed = relayerEnvelopeSchema.safeParse(rawJson);
     if (!parsed.success) {
+      this.metrics.relayerErrors += 1;
       throw new BlockchainSubmissionError(
         "OpenZeppelin Relayer status check returned malformed response",
       );
