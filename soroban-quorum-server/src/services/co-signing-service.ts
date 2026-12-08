@@ -2035,7 +2035,7 @@ export class CoSigningService {
           .where(
             and(
               eq(transactionAttempts.signingRequestId, signingRequestId),
-              eq(transactionAttempts.status, "SUBMITTED"),
+              inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
             ),
           )
           .limit(1);
@@ -2057,6 +2057,7 @@ export class CoSigningService {
         }
 
         const attemptId = crypto.randomUUID();
+        const idempotencyKey = input.channel === "RELAYER" ? crypto.randomUUID() : null;
         const claimTimestamp = new Date();
 
         await databaseTransaction
@@ -2064,20 +2065,28 @@ export class CoSigningService {
           .set({ status: "SUBMITTED", updatedAt: claimTimestamp })
           .where(eq(signingRequests.id, signingRequestId));
 
-        await databaseTransaction.insert(transactionAttempts).values({
-          id: attemptId,
-          signingRequestId,
-          sessionId: input.sessionId ?? null,
-          submissionChannel: input.channel,
-          status: "SUBMITTED",
-          feePayerAddress,
-          assembledTxXdr: input.channel === "RPC" ? input.signedTransactionXdr : null,
-          txHash: null,
-          ledgerNumber: null,
-          errorMessage: null,
-          createdAt: claimTimestamp,
-          updatedAt: claimTimestamp,
-        });
+        try {
+          await databaseTransaction.insert(transactionAttempts).values({
+            id: attemptId,
+            signingRequestId,
+            sessionId: input.sessionId ?? null,
+            submissionChannel: input.channel,
+            status: "SUBMITTED",
+            feePayerAddress,
+            assembledTxXdr: input.channel === "RPC" ? input.signedTransactionXdr : null,
+            txHash: null,
+            relayerTransactionId: null,
+            idempotencyKey,
+            lastRelayerStatus: null,
+            lastReconciledAt: null,
+            ledgerNumber: null,
+            errorMessage: null,
+            createdAt: claimTimestamp,
+            updatedAt: claimTimestamp,
+          });
+        } catch (insertError) {
+          rethrowIfActiveClaimConflict(insertError, signingRequestId);
+        }
 
         return {
           expired: false,
@@ -2127,10 +2136,14 @@ export class CoSigningService {
 
       await this.db.transaction(async (databaseTransaction) => {
         const finalizationTimestamp = new Date();
+        const persistedRelayerTxId = relayerResponse.transactionId?.trim() || null;
         await databaseTransaction
           .update(transactionAttempts)
           .set({
             txHash: relayerResponse.txHash,
+            relayerTransactionId: persistedRelayerTxId,
+            lastRelayerStatus: "PENDING",
+            lastReconciledAt: finalizationTimestamp,
             status: "SUBMITTED",
             updatedAt: finalizationTimestamp,
           })
@@ -2149,6 +2162,7 @@ export class CoSigningService {
           payload: {
             attemptId: claimTransactionResult.attemptId,
             txHash: relayerResponse.txHash,
+            relayerTransactionId: persistedRelayerTxId,
           },
         });
       });
@@ -2546,17 +2560,35 @@ export function partitionAuthorizationEntriesByAccount(
 
 /**
  * Detects a PostgreSQL unique-constraint violation (SQLSTATE 23505), checking the thrown error
- * and its nested Drizzle `cause` chain.
+ * and its nested Drizzle `cause` chain. When `expectedConstraint` is provided, returns true only
+ * if that exact constraint name caused the violation.
  */
-function isPostgresUniqueViolation(databaseError: unknown): boolean {
+function isPostgresUniqueViolation(databaseError: unknown, expectedConstraint?: string): boolean {
   let currentError: unknown = databaseError;
   for (let causeDepth = 0; causeDepth < 5 && currentError; causeDepth += 1) {
-    if ((currentError as { code?: unknown }).code === "23505") {
-      return true;
+    const pgError = currentError as { code?: unknown; constraint?: unknown };
+    if (pgError.code === "23505") {
+      return expectedConstraint ? pgError.constraint === expectedConstraint : true;
     }
     currentError = (currentError as { cause?: unknown }).cause;
   }
   return false;
+}
+
+/**
+ * Translates only active-claim unique violations (`tx_attempts_one_active_per_request_idx`)
+ * into `ConflictError`; preserves and rethrows any other database error untouched.
+ */
+export function rethrowIfActiveClaimConflict(
+  databaseError: unknown,
+  signingRequestId: string,
+): never {
+  if (isPostgresUniqueViolation(databaseError, "tx_attempts_one_active_per_request_idx")) {
+    throw new ConflictError(
+      `A transaction submission attempt is already in progress for signing request ${signingRequestId}`,
+    );
+  }
+  throw databaseError;
 }
 
 function mapSmartAccount(row: typeof smartAccounts.$inferSelect): SmartAccountDto {

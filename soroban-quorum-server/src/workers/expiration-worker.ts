@@ -171,6 +171,36 @@ function resolveAttemptTransition(params: {
 }
 
 /**
+ * Records non-terminal relayer polling evidence only while the attempt remains in an active
+ * (`SUBMITTED` or `TIMEOUT`) state so concurrent terminal reconciliations cannot be clobbered.
+ */
+export async function persistPendingRelayerCheck(params: {
+  db: QuorumDb;
+  attemptId: string;
+  relayerStatus: string;
+  resolvedTxHash?: string;
+  now?: Date;
+}): Promise<boolean> {
+  const checkTimestamp = params.now ?? new Date();
+  const updatedRows = await params.db
+    .update(transactionAttempts)
+    .set({
+      ...(params.resolvedTxHash ? { txHash: params.resolvedTxHash } : {}),
+      lastRelayerStatus: params.relayerStatus,
+      lastReconciledAt: checkTimestamp,
+      updatedAt: checkTimestamp,
+    })
+    .where(
+      and(
+        eq(transactionAttempts.id, params.attemptId),
+        inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+      ),
+    )
+    .returning({ id: transactionAttempts.id });
+  return updatedRows.length > 0;
+}
+
+/**
  * Polls SUBMITTED signing requests with non-null txHash values outside database locks and
  * commits terminal EXECUTED or FAILED outcomes under FOR UPDATE idempotency guards.
  */
@@ -201,19 +231,25 @@ async function reconcileSubmittedRequests(params: {
       .limit(1);
 
     const trimmedTxHash = latestAttempt?.txHash?.trim() ?? "";
+    const trimmedRelayerTxId = latestAttempt?.relayerTransactionId?.trim() ?? "";
+    const relayerPollIdentifier = trimmedRelayerTxId || trimmedTxHash;
+    const isRelayerAttempt = latestAttempt?.submissionChannel === "RELAYER";
     if (
       !latestAttempt ||
       (latestAttempt.status !== "SUBMITTED" && latestAttempt.status !== "TIMEOUT") ||
-      trimmedTxHash.length === 0
+      (isRelayerAttempt ? relayerPollIdentifier.length === 0 : trimmedTxHash.length === 0)
     ) {
       continue;
     }
 
     let lookupOutcome: TransactionLookupOutcome;
     let resolvedTxHash = trimmedTxHash;
+    let reconciledRelayerStatus: string | null = null;
     try {
-      if (latestAttempt.submissionChannel === "RELAYER" && params.relayerClient) {
-        const relayerStatus = await params.relayerClient.getTransactionStatus(trimmedTxHash);
+      if (isRelayerAttempt && params.relayerClient) {
+        const relayerStatus =
+          await params.relayerClient.getTransactionStatus(relayerPollIdentifier);
+        reconciledRelayerStatus = relayerStatus.status;
         const relayerResolvedHash = relayerStatus.txHash?.trim();
         if (relayerResolvedHash) {
           resolvedTxHash = relayerResolvedHash;
@@ -254,11 +290,19 @@ async function reconcileSubmittedRequests(params: {
 
     const resolvedTransition = resolveAttemptTransition({
       lookupOutcome,
-      transactionHash: resolvedTxHash,
+      transactionHash: resolvedTxHash || relayerPollIdentifier,
       latestLedger: params.latestLedger,
       minExpirationLedger: submittedRequest.minExpirationLedger,
     });
     if (!resolvedTransition) {
+      if (isRelayerAttempt && reconciledRelayerStatus) {
+        await persistPendingRelayerCheck({
+          db: params.db,
+          attemptId: latestAttempt.id,
+          relayerStatus: reconciledRelayerStatus,
+          resolvedTxHash: resolvedTxHash || undefined,
+        });
+      }
       continue;
     }
 
@@ -278,7 +322,13 @@ async function reconcileSubmittedRequests(params: {
       await databaseTransaction
         .update(transactionAttempts)
         .set({
-          txHash: resolvedTxHash,
+          txHash: resolvedTxHash || null,
+          ...(reconciledRelayerStatus
+            ? {
+                lastRelayerStatus: reconciledRelayerStatus,
+                lastReconciledAt: reconciliationTimestamp,
+              }
+            : {}),
           status: resolvedTransition.attemptStatus,
           ledgerNumber: resolvedTransition.ledgerNumber,
           errorMessage: resolvedTransition.errorMessage,
