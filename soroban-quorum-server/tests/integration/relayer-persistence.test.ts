@@ -14,10 +14,12 @@ import {
 } from "@stellar/stellar-sdk";
 import { loadConfig } from "../../src/config/index.js";
 import {
+  auditEvents,
   createDatabase,
   eq,
   runMigrations,
   signingRequests,
+  signingSessions,
   smartAccounts,
   transactionAttempts,
   type DatabaseConnection,
@@ -838,5 +840,521 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
       reason: "Fix XDR after definitive 400",
     });
     expect(reopened.status).toBe("READY");
+  });
+
+  it("PR-R4A: applies 0003_relayer_recovery_and_leases.sql on both clean and populated 0002 schemas", async () => {
+    const migrationsDir = path.resolve(process.cwd(), "src/database/migrations");
+    const sql0 = fs.readFileSync(path.join(migrationsDir, "0000_initial.sql"), "utf8");
+    const sql1 = fs.readFileSync(path.join(migrationsDir, "0001_audit_checkpoints.sql"), "utf8");
+    const sql2 = fs.readFileSync(path.join(migrationsDir, "0002_relayer_persistence.sql"), "utf8");
+    const sql3 = fs.readFileSync(
+      path.join(migrationsDir, "0003_relayer_recovery_and_leases.sql"),
+      "utf8",
+    );
+
+    const client = await conn.pool.connect();
+    const cleanSchema = `pr_r4a_clean_${crypto.randomUUID().replace(/-/g, "")}`;
+    const upgradeSchema = `pr_r4a_upg_${crypto.randomUUID().replace(/-/g, "")}`;
+    try {
+      // 1. Clean DB migration 0000 -> 0003
+      await client.query(`CREATE SCHEMA "${cleanSchema}"`);
+      await client.query(`SET search_path TO "${cleanSchema}"`);
+      await client.query(sql0);
+      await client.query(sql1);
+      await client.query(sql2);
+      await client.query(sql3);
+
+      const colRes = await client.query(
+        `SELECT column_name, data_type
+         FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'transaction_attempts' AND column_name = 'assembled_auth_xdrs'`,
+        [cleanSchema],
+      );
+      expect(colRes.rows).toHaveLength(1);
+      expect(colRes.rows[0].data_type).toBe("jsonb");
+
+      // 2. Existing 0002 schema upgrade preserves pre-existing rows with NULL assembled_auth_xdrs
+      await client.query(`CREATE SCHEMA "${upgradeSchema}"`);
+      await client.query(`SET search_path TO "${upgradeSchema}"`);
+      await client.query(sql0);
+      await client.query(sql1);
+      await client.query(sql2);
+
+      const accountId = crypto.randomUUID();
+      const requestId = crypto.randomUUID();
+      const attemptId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO smart_accounts (id, contract_id, network_passphrase, label, auth_digest_scheme)
+         VALUES ($1, $2, $3, $4, 'preimage-v1')`,
+        [accountId, SAMPLE_ACCOUNT_C, Networks.TESTNET, "Pre-0003 Account"],
+      );
+      await client.query(
+        `INSERT INTO signing_requests
+          (id, smart_account_id, title, status, required_threshold, min_expiration_ledger, host_function_xdr, invocation_summary, frozen_context_json, frozen_context_hash)
+         VALUES ($1, $2, 'Pre-0003 Request', 'SUBMITTED', 1, 100500, 'AAAA', '{}'::jsonb, '{}'::jsonb, $3)`,
+        [requestId, accountId, "b".repeat(64)],
+      );
+      await client.query(
+        `INSERT INTO transaction_attempts
+          (id, signing_request_id, submission_channel, status, relayer_transaction_id, idempotency_key)
+         VALUES ($1, $2, 'RELAYER', 'SUBMITTED', 'oz-legacy-1', 'idem-legacy-1')`,
+        [attemptId, requestId],
+      );
+
+      await client.query(sql3);
+
+      const upgraded = await client.query(
+        `SELECT relayer_transaction_id, idempotency_key, assembled_auth_xdrs
+         FROM transaction_attempts WHERE id = $1`,
+        [attemptId],
+      );
+      expect(upgraded.rows).toHaveLength(1);
+      expect(upgraded.rows[0].relayer_transaction_id).toBe("oz-legacy-1");
+      expect(upgraded.rows[0].idempotency_key).toBe("idem-legacy-1");
+      expect(upgraded.rows[0].assembled_auth_xdrs).toBeNull();
+    } finally {
+      await client.query(`SET search_path TO public`).catch(() => {});
+      await client.query(`DROP SCHEMA IF EXISTS "${cleanSchema}" CASCADE`).catch(() => {});
+      await client.query(`DROP SCHEMA IF EXISTS "${upgradeSchema}" CASCADE`).catch(() => {});
+      client.release();
+    }
+  });
+
+  it("PR-R4A: persists assembled_auth_xdrs on transaction_attempts with and without sessionId and recovers without session state", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+
+    const capturedAuthPayloads: string[][] = [];
+    relayerClient.submitSponsored = async (params) => {
+      if ("auth" in params) {
+        capturedAuthPayloads.push(params.auth);
+      }
+      return {
+        relayerTransactionId: `oz-with-sess-${capturedAuthPayloads.length}`,
+        txHash: null,
+        rawStatus: "pending",
+        status: "PENDING",
+      };
+    };
+
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // Case 1: With sessionId -> assembledAuthXdrs persisted on attempt
+    const { signingRequestId: reqWithSess, sessionId } = await seedReadySigningRequest(service);
+    await service.submitTransaction(reqWithSess, { channel: "RELAYER", sessionId });
+    const [attemptWithSess] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqWithSess));
+    expect(Array.isArray(attemptWithSess?.assembledAuthXdrs)).toBe(true);
+    expect(attemptWithSess?.assembledAuthXdrs?.length).toBeGreaterThan(0);
+
+    // Case 2: Without sessionId -> assembledAuthXdrs STILL persisted on attempt and worker recovers after timeout
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: reqNoSess, sessionId: existingSessionId } =
+      await seedReadySigningRequest(service);
+    // Clear session lastAssembledAuthXdrs to prove recovery does not depend on session state
+    await conn.db
+      .update(signingSessions)
+      .set({ lastAssembledAuthXdrs: null })
+      .where(eq(signingSessions.id, existingSessionId));
+
+    const submittedKeys: string[] = [];
+    relayerClient.submitSponsored = async (params) => {
+      if (params.idempotencyKey) submittedKeys.push(params.idempotencyKey);
+      throw new RelayerSubmissionError("Gateway timeout", { isAmbiguous: true, httpStatus: 504 });
+    };
+
+    await expect(
+      service.submitTransaction(reqNoSess, { channel: "RELAYER" }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    const [attemptNoSess] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqNoSess));
+    expect(attemptNoSess?.sessionId).toBeNull();
+    expect(attemptNoSess?.status).toBe("TIMEOUT");
+    expect(Array.isArray(attemptNoSess?.assembledAuthXdrs)).toBe(true);
+    expect(attemptNoSess?.assembledAuthXdrs?.length).toBeGreaterThan(0);
+
+    const recoveredId = "oz-no-session-recovered-1";
+    const confirmedHash = "7".repeat(64);
+    relayerClient.submitSponsored = async (params) => {
+      if (params.idempotencyKey) submittedKeys.push(params.idempotencyKey);
+      expect(params.idempotencyKey).toBe(attemptNoSess?.idempotencyKey);
+      expect("auth" in params && params.auth).toEqual(attemptNoSess?.assembledAuthXdrs);
+      return {
+        relayerTransactionId: recoveredId,
+        txHash: confirmedHash,
+        rawStatus: "confirmed",
+        status: "CONFIRMED",
+      };
+    };
+
+    const tick = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tick.reconciledExecutedRequestIds).toContain(reqNoSess);
+    expect(submittedKeys).toHaveLength(2);
+    expect(submittedKeys[0]).toBe(submittedKeys[1]);
+
+    const [finalAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqNoSess));
+    expect(finalAttempt?.status).toBe("SUCCESS");
+    expect(finalAttempt?.relayerTransactionId).toBe(recoveredId);
+    expect(finalAttempt?.txHash).toBe(confirmedHash);
+  });
+
+  it("PR-R4A: prevents Phase 3, markRelayerAttemptAmbiguousCommitted, and finalizeFailedSubmissionAttemptCommitted from overwriting terminal EXECUTED or FAILED states", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    async function runDelayedSubmitVsWorkerTerminal(
+      terminalWorkerStatus: "EXECUTED" | "FAILED",
+      delayedOutcome: "resolve" | "ambiguous_error" | "definitive_400",
+    ) {
+      await conn.db.delete(smartAccounts);
+      const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+      const expectedAttemptStatus = terminalWorkerStatus === "EXECUTED" ? "SUCCESS" : "FAILED";
+
+      let releaseSubmit!: () => void;
+      const submitGate = new Promise<void>((resolve) => {
+        releaseSubmit = resolve;
+      });
+      let submitEnteredResolve!: () => void;
+      const submitEntered = new Promise<void>((resolve) => {
+        submitEnteredResolve = resolve;
+      });
+
+      relayerClient.submitSponsored = async () => {
+        submitEnteredResolve();
+        await submitGate;
+        if (delayedOutcome === "ambiguous_error") {
+          throw new RelayerSubmissionError("Late 504", { isAmbiguous: true, httpStatus: 504 });
+        }
+        if (delayedOutcome === "definitive_400") {
+          throw new RelayerSubmissionError("Late 400", { isAmbiguous: false, httpStatus: 400 });
+        }
+        return {
+          relayerTransactionId: "oz-late-phase3",
+          txHash: null,
+          rawStatus: "pending",
+          status: "PENDING",
+        };
+      };
+
+      const submitPromise = service.submitTransaction(signingRequestId, {
+        channel: "RELAYER",
+        sessionId,
+      });
+      await submitEntered;
+
+      // Simulate worker (or terminal reconciliation) finalizing the request while Phase 2 HTTP is still in flight
+      await conn.db.transaction(async (tx) => {
+        await tx
+          .update(transactionAttempts)
+          .set({
+            status: expectedAttemptStatus,
+            txHash: terminalWorkerStatus === "EXECUTED" ? "9".repeat(64) : null,
+            errorMessage: terminalWorkerStatus === "FAILED" ? "Worker terminal failure" : null,
+            updatedAt: new Date(),
+          })
+          .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+
+        await tx
+          .update(signingRequests)
+          .set({ status: terminalWorkerStatus, updatedAt: new Date() })
+          .where(eq(signingRequests.id, signingRequestId));
+      });
+
+      const eventsBeforeLateResponse = await conn.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.entityId, signingRequestId));
+
+      releaseSubmit();
+      if (delayedOutcome === "resolve") {
+        await submitPromise;
+      } else {
+        await expect(submitPromise).rejects.toBeInstanceOf(RelayerSubmissionError);
+      }
+
+      const [reqAfter] = await conn.db
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId));
+      const [attemptAfter] = await conn.db
+        .select()
+        .from(transactionAttempts)
+        .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+      const eventsAfter = await conn.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.entityId, signingRequestId));
+
+      expect(reqAfter?.status).toBe(terminalWorkerStatus);
+      expect(attemptAfter?.status).toBe(expectedAttemptStatus);
+      expect(eventsAfter).toHaveLength(eventsBeforeLateResponse.length);
+    }
+
+    // 1. Phase 3 cannot overwrite EXECUTED or terminal FAILED
+    await runDelayedSubmitVsWorkerTerminal("EXECUTED", "resolve");
+    await runDelayedSubmitVsWorkerTerminal("FAILED", "resolve");
+
+    // 2. markRelayerAttemptAmbiguousCommitted cannot overwrite EXECUTED or terminal FAILED
+    await runDelayedSubmitVsWorkerTerminal("EXECUTED", "ambiguous_error");
+    await runDelayedSubmitVsWorkerTerminal("FAILED", "ambiguous_error");
+
+    // 3. finalizeFailedSubmissionAttemptCommitted cannot overwrite EXECUTED or terminal FAILED
+    await runDelayedSubmitVsWorkerTerminal("EXECUTED", "definitive_400");
+    await runDelayedSubmitVsWorkerTerminal("FAILED", "definitive_400");
+  });
+
+  it("PR-R4A: exercises genuine two-connection PostgreSQL FOR UPDATE lock contention on guarded Phase 3", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+
+    const connA = createDatabase(cfg.databaseUrl);
+    const connB = createDatabase(cfg.databaseUrl);
+    const clientA = await connA.pool.connect();
+
+    try {
+      const serviceB = new CoSigningService({
+        config: cfg,
+        db: connB.db,
+        rpcClient,
+        relayerClient,
+      });
+      const { signingRequestId, sessionId } = await seedReadySigningRequest(serviceB);
+
+      let releaseSubmit!: () => void;
+      const submitGate = new Promise<void>((resolve) => {
+        releaseSubmit = resolve;
+      });
+      let submitEnteredResolve!: () => void;
+      const submitEntered = new Promise<void>((resolve) => {
+        submitEnteredResolve = resolve;
+      });
+
+      relayerClient.submitSponsored = async () => {
+        submitEnteredResolve();
+        await submitGate;
+        return {
+          relayerTransactionId: "oz-contended-phase3",
+          txHash: null,
+          rawStatus: "pending",
+          status: "PENDING",
+        };
+      };
+
+      let submitSettled = false;
+      const submitPromise = serviceB
+        .submitTransaction(signingRequestId, {
+          channel: "RELAYER",
+          sessionId,
+        })
+        .finally(() => {
+          submitSettled = true;
+        });
+
+      await submitEntered;
+
+      // Connection A begins a transaction and locks signing_requests FOR UPDATE
+      await clientA.query("BEGIN");
+      const lockedRows = await clientA.query(
+        `SELECT status FROM signing_requests WHERE id = $1 FOR UPDATE`,
+        [signingRequestId],
+      );
+      expect(lockedRows.rows).toHaveLength(1);
+      expect(lockedRows.rows[0].status).toBe("SUBMITTED");
+
+      // Release Connection B's HTTP mock so Connection B enters Phase 3 and blocks on FOR UPDATE
+      releaseSubmit();
+
+      // Wait deterministically via pg_locks/pg_stat_activity (bounded 5s timeout) until Connection B is genuinely blocked on the row lock
+      let observedLockWait = false;
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        const waitRes = await conn.pool.query(
+          `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' LIMIT 1`,
+        );
+        if (waitRes.rows.length > 0) {
+          observedLockWait = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      expect(observedLockWait).toBe(true);
+      expect(submitSettled).toBe(false);
+
+      const eventsBeforeCommit = await clientA.query(
+        `SELECT id FROM audit_events WHERE entity_id = $1`,
+        [signingRequestId],
+      );
+
+      // Connection A transitions the request to EXECUTED and commits, unblocking Connection B
+      const winnerHash = "a".repeat(64);
+      await clientA.query(
+        `UPDATE transaction_attempts
+         SET status = 'SUCCESS', tx_hash = $1, updated_at = NOW()
+         WHERE signing_request_id = $2`,
+        [winnerHash, signingRequestId],
+      );
+      await clientA.query(
+        `UPDATE signing_requests SET status = 'EXECUTED', updated_at = NOW() WHERE id = $1`,
+        [signingRequestId],
+      );
+      await clientA.query("COMMIT");
+
+      // Connection B resumes, observes EXECUTED after acquiring FOR UPDATE, and makes 0 mutations
+      await submitPromise;
+      expect(submitSettled).toBe(true);
+
+      const [reqAfter] = await conn.db
+        .select()
+        .from(signingRequests)
+        .where(eq(signingRequests.id, signingRequestId));
+      const [attemptAfter] = await conn.db
+        .select()
+        .from(transactionAttempts)
+        .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+      const eventsAfter = await conn.db
+        .select()
+        .from(auditEvents)
+        .where(eq(auditEvents.entityId, signingRequestId));
+
+      expect(reqAfter?.status).toBe("EXECUTED");
+      expect(attemptAfter?.status).toBe("SUCCESS");
+      expect(attemptAfter?.txHash).toBe(winnerHash);
+      expect(attemptAfter?.relayerTransactionId).toBeNull();
+      expect(eventsAfter).toHaveLength(eventsBeforeCommit.rows.length);
+    } finally {
+      await clientA.query("ROLLBACK").catch(() => {});
+      clientA.release();
+      await connA.pool.end();
+      await connB.pool.end();
+    }
+  });
+
+  it("PR-R4A: falls back to legacy session lastAssembledAuthXdrs when attempt assembledAuthXdrs is null, and skips empty recovery arrays safely", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // Case A: Legacy pre-0003 row (attempt.assembledAuthXdrs = null, session.lastAssembledAuthXdrs populated)
+    const { signingRequestId: legacyReqId, sessionId: legacySessionId } =
+      await seedReadySigningRequest(service);
+
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Timeout", { isAmbiguous: true, httpStatus: 504 });
+    };
+    await expect(
+      service.submitTransaction(legacyReqId, { channel: "RELAYER", sessionId: legacySessionId }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    await conn.db
+      .update(transactionAttempts)
+      .set({ assembledAuthXdrs: null })
+      .where(eq(transactionAttempts.signingRequestId, legacyReqId));
+
+    const [legacyAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, legacyReqId));
+    const [legacySession] = await conn.db
+      .select()
+      .from(signingSessions)
+      .where(eq(signingSessions.id, legacySessionId));
+    expect(legacyAttempt?.assembledAuthXdrs).toBeNull();
+    expect(Array.isArray(legacySession?.lastAssembledAuthXdrs)).toBe(true);
+
+    const legacyRecoveredId = "oz-legacy-fallback-1";
+    const legacyTxHash = "b".repeat(64);
+    let legacyRecoveryCalls = 0;
+    relayerClient.submitSponsored = async (params) => {
+      legacyRecoveryCalls += 1;
+      expect(params.idempotencyKey).toBe(legacyAttempt?.idempotencyKey);
+      expect("auth" in params && params.auth).toEqual(legacySession?.lastAssembledAuthXdrs);
+      return {
+        relayerTransactionId: legacyRecoveredId,
+        txHash: legacyTxHash,
+        rawStatus: "confirmed",
+        status: "CONFIRMED",
+      };
+    };
+
+    const legacyTick = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(legacyRecoveryCalls).toBe(1);
+    expect(legacyTick.reconciledExecutedRequestIds).toContain(legacyReqId);
+
+    const [legacyAttemptAfter] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, legacyReqId));
+    expect(legacyAttemptAfter?.status).toBe("SUCCESS");
+    expect(legacyAttemptAfter?.relayerTransactionId).toBe(legacyRecoveredId);
+
+    // Case B: Empty recovery data (assembledAuthXdrs = [], session.lastAssembledAuthXdrs = null) skips safely
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: emptyReqId, sessionId: emptySessionId } =
+      await seedReadySigningRequest(service);
+
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Timeout", { isAmbiguous: true, httpStatus: 504 });
+    };
+    await expect(
+      service.submitTransaction(emptyReqId, { channel: "RELAYER", sessionId: emptySessionId }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    await conn.db
+      .update(transactionAttempts)
+      .set({ assembledAuthXdrs: [] })
+      .where(eq(transactionAttempts.signingRequestId, emptyReqId));
+    await conn.db
+      .update(signingSessions)
+      .set({ lastAssembledAuthXdrs: null })
+      .where(eq(signingSessions.id, emptySessionId));
+
+    let unexpectedSubmitCalls = 0;
+    relayerClient.submitSponsored = async () => {
+      unexpectedSubmitCalls += 1;
+      throw new Error("Should not submit when recovery auth XDRs are empty");
+    };
+
+    const emptyTick = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(unexpectedSubmitCalls).toBe(0);
+    expect(emptyTick.reconciledExecutedRequestIds).not.toContain(emptyReqId);
+    expect(emptyTick.reconciledFailedRequestIds).not.toContain(emptyReqId);
+
+    const [emptyAttemptAfter] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, emptyReqId));
+    expect(emptyAttemptAfter?.status).toBe("TIMEOUT");
   });
 });

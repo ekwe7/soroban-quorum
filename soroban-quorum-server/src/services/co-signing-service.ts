@@ -1977,49 +1977,105 @@ export class CoSigningService {
   }
 
   /**
-   * Finalizes a claimed SUBMITTED transaction attempt as FAILED when an unexpected
-   * transport error aborts broadcast before an on-chain status outcome is received.
+   * Atomically locks the signing request FOR UPDATE and applies a conditional attempt/request
+   * transition only while the request is still SUBMITTED and the attempt is non-terminal.
+   * Returns false without mutating or appending an audit event if a worker already finalized it.
+   */
+  private async applyGuardedAttemptTransitionCommitted(params: {
+    signingRequestId: string;
+    attemptId: string;
+    allowedAttemptStatuses: Array<"SUBMITTED" | "TIMEOUT">;
+    attemptPatch: Record<string, unknown>;
+    requestStatus: "SUBMITTED" | "FAILED";
+    auditEventType: string;
+    auditActor: string;
+    auditPayload: Record<string, unknown>;
+  }): Promise<boolean> {
+    return this.db.transaction(async (databaseTransaction) => {
+      const [lockedRequest] = await databaseTransaction
+        .select({ id: signingRequests.id, status: signingRequests.status })
+        .from(signingRequests)
+        .where(eq(signingRequests.id, params.signingRequestId))
+        .for("update")
+        .limit(1);
+
+      if (!lockedRequest || lockedRequest.status !== "SUBMITTED") {
+        return false;
+      }
+
+      const now = new Date();
+      const updatedAttempts = await databaseTransaction
+        .update(transactionAttempts)
+        .set({
+          ...params.attemptPatch,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(transactionAttempts.id, params.attemptId),
+            inArray(transactionAttempts.status, params.allowedAttemptStatuses),
+          ),
+        )
+        .returning({ id: transactionAttempts.id });
+
+      if (updatedAttempts.length === 0) {
+        return false;
+      }
+
+      await databaseTransaction
+        .update(signingRequests)
+        .set({
+          status: params.requestStatus,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(signingRequests.id, params.signingRequestId),
+            eq(signingRequests.status, "SUBMITTED"),
+          ),
+        );
+
+      await appendAuditEvent(databaseTransaction, {
+        entityType: "TRANSACTION_ATTEMPT",
+        entityId: params.signingRequestId,
+        eventType: params.auditEventType,
+        actor: params.auditActor,
+        payload: params.auditPayload,
+      });
+
+      return true;
+    });
+  }
+
+  /**
+   * Marks an active SUBMITTED relayer attempt as TIMEOUT when the outbound submission outcome
+   * is ambiguous, preserving SUBMITTED on the signing request until worker reconciliation resolves it.
    */
   private async markRelayerAttemptAmbiguousCommitted(
     signingRequestId: string,
     attemptId: string,
     idempotencyKey: string | null,
     errorMessage: string,
-  ): Promise<void> {
-    await this.db.transaction(async (databaseTransaction) => {
-      const now = new Date();
-      await databaseTransaction
-        .update(transactionAttempts)
-        .set({
-          status: "TIMEOUT",
-          lastRelayerStatus: "unknown_outcome",
-          lastReconciledAt: now,
-          errorMessage: errorMessage.slice(0, 500),
-          updatedAt: now,
-        })
-        .where(
-          and(eq(transactionAttempts.id, attemptId), eq(transactionAttempts.status, "SUBMITTED")),
-        );
-
-      await databaseTransaction
-        .update(signingRequests)
-        .set({
-          status: "SUBMITTED",
-          updatedAt: now,
-        })
-        .where(eq(signingRequests.id, signingRequestId));
-
-      await appendAuditEvent(databaseTransaction, {
-        entityType: "TRANSACTION_ATTEMPT",
-        entityId: signingRequestId,
-        eventType: "TRANSACTION_TIMEOUT_RELAYER",
-        actor: "relayer",
-        payload: {
-          attemptId,
-          idempotencyKey,
-          errorMessage: errorMessage.slice(0, 500),
-        },
-      });
+  ): Promise<boolean> {
+    const truncatedError = errorMessage.slice(0, 500);
+    return this.applyGuardedAttemptTransitionCommitted({
+      signingRequestId,
+      attemptId,
+      allowedAttemptStatuses: ["SUBMITTED"],
+      attemptPatch: {
+        status: "TIMEOUT",
+        lastRelayerStatus: "unknown_outcome",
+        lastReconciledAt: new Date(),
+        errorMessage: truncatedError,
+      },
+      requestStatus: "SUBMITTED",
+      auditEventType: "TRANSACTION_TIMEOUT_RELAYER",
+      auditActor: "relayer",
+      auditPayload: {
+        attemptId,
+        idempotencyKey,
+        errorMessage: truncatedError,
+      },
     });
   }
 
@@ -2028,35 +2084,24 @@ export class CoSigningService {
     attemptId: string,
     auditActor: string,
     transportErrorMessage: string,
-  ): Promise<void> {
-    await this.db.transaction(async (databaseTransaction) => {
-      const failureTimestamp = new Date();
-      await databaseTransaction
-        .update(transactionAttempts)
-        .set({
-          status: "FAILED",
-          errorMessage: transportErrorMessage,
-          updatedAt: failureTimestamp,
-        })
-        .where(eq(transactionAttempts.id, attemptId));
-
-      await databaseTransaction
-        .update(signingRequests)
-        .set({ status: "FAILED", updatedAt: failureTimestamp })
-        .where(eq(signingRequests.id, signingRequestId));
-
-      await appendAuditEvent(databaseTransaction, {
-        entityType: "TRANSACTION_ATTEMPT",
-        entityId: signingRequestId,
-        eventType: "TRANSACTION_FAILED",
-        actor: auditActor,
-        payload: {
-          attemptId,
-          txHash: null,
-          ledgerNumber: null,
-          errorMessage: transportErrorMessage,
-        },
-      });
+  ): Promise<boolean> {
+    return this.applyGuardedAttemptTransitionCommitted({
+      signingRequestId,
+      attemptId,
+      allowedAttemptStatuses: ["SUBMITTED", "TIMEOUT"],
+      attemptPatch: {
+        status: "FAILED",
+        errorMessage: transportErrorMessage,
+      },
+      requestStatus: "FAILED",
+      auditEventType: "TRANSACTION_FAILED",
+      auditActor,
+      auditPayload: {
+        attemptId,
+        txHash: null,
+        ledgerNumber: null,
+        errorMessage: transportErrorMessage,
+      },
     });
   }
 
@@ -2140,6 +2185,8 @@ export class CoSigningService {
             status: "SUBMITTED",
             feePayerAddress,
             assembledTxXdr: input.channel === "RPC" ? input.signedTransactionXdr : null,
+            assembledAuthXdrs:
+              input.channel === "RELAYER" ? assemblyResult.assembledAuthEntryXdrs : null,
             txHash: null,
             relayerTransactionId: null,
             idempotencyKey,
@@ -2218,37 +2265,26 @@ export class CoSigningService {
         throw new BlockchainSubmissionError(transportErrorMessage);
       }
 
-      await this.db.transaction(async (databaseTransaction) => {
-        const finalizationTimestamp = new Date();
-        await databaseTransaction
-          .update(transactionAttempts)
-          .set({
-            txHash: relayerResponse.txHash,
-            relayerTransactionId: relayerResponse.relayerTransactionId,
-            lastRelayerStatus: relayerResponse.rawStatus,
-            lastReconciledAt: finalizationTimestamp,
-            status: "SUBMITTED",
-            updatedAt: finalizationTimestamp,
-          })
-          .where(eq(transactionAttempts.id, claimTransactionResult.attemptId));
-
-        await databaseTransaction
-          .update(signingRequests)
-          .set({ status: "SUBMITTED", updatedAt: finalizationTimestamp })
-          .where(eq(signingRequests.id, signingRequestId));
-
-        await appendAuditEvent(databaseTransaction, {
-          entityType: "TRANSACTION_ATTEMPT",
-          entityId: signingRequestId,
-          eventType: "TRANSACTION_SUBMITTED_RELAYER",
-          actor: "relayer",
-          payload: {
-            attemptId: claimTransactionResult.attemptId,
-            txHash: relayerResponse.txHash,
-            relayerTransactionId: relayerResponse.relayerTransactionId,
-            relayerStatus: relayerResponse.rawStatus,
-          },
-        });
+      await this.applyGuardedAttemptTransitionCommitted({
+        signingRequestId,
+        attemptId: claimTransactionResult.attemptId,
+        allowedAttemptStatuses: ["SUBMITTED", "TIMEOUT"],
+        attemptPatch: {
+          txHash: relayerResponse.txHash,
+          relayerTransactionId: relayerResponse.relayerTransactionId,
+          lastRelayerStatus: relayerResponse.rawStatus,
+          lastReconciledAt: new Date(),
+          status: "SUBMITTED",
+        },
+        requestStatus: "SUBMITTED",
+        auditEventType: "TRANSACTION_SUBMITTED_RELAYER",
+        auditActor: "relayer",
+        auditPayload: {
+          attemptId: claimTransactionResult.attemptId,
+          txHash: relayerResponse.txHash,
+          relayerTransactionId: relayerResponse.relayerTransactionId,
+          relayerStatus: relayerResponse.rawStatus,
+        },
       });
 
       return {
