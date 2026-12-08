@@ -180,6 +180,7 @@ export class OpenZeppelinRelayerClient {
   readonly submitUrl: string;
   readonly statusBaseUrl: string;
   readonly timeoutMs: number;
+  private readonly relayerId?: string;
   private readonly apiKey?: string;
   private readonly metrics: RelayerMetricsSnapshot = {
     submissionAttempts: 0,
@@ -197,6 +198,7 @@ export class OpenZeppelinRelayerClient {
     this.timeoutMs = cfg.timeoutMs ?? 15_000;
 
     const trimmedRelayerId = cfg.relayerId?.trim();
+    this.relayerId = trimmedRelayerId || undefined;
     if (trimmedRelayerId) {
       const base = `${this.url}/api/v1/relayers/${encodeURIComponent(trimmedRelayerId)}/transactions`;
       this.submitUrl = base;
@@ -225,8 +227,14 @@ export class OpenZeppelinRelayerClient {
     if (this.apiKey) {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
-    if (opts.idempotencyKey?.trim()) {
-      headers["Idempotency-Key"] = opts.idempotencyKey.trim();
+    if (opts.idempotencyKey !== undefined) {
+      const trimmedKey = opts.idempotencyKey.trim();
+      if (trimmedKey.length < 1 || trimmedKey.length > 255 || !/^[\x20-\x7E]+$/.test(trimmedKey)) {
+        throw new ValidationError(
+          "Invalid Idempotency-Key: must be 1 to 255 visible ASCII characters",
+        );
+      }
+      headers["Idempotency-Key"] = trimmedKey;
     }
     if (opts.correlationId?.trim()) {
       headers["X-Correlation-Id"] = opts.correlationId.trim();
@@ -241,6 +249,18 @@ export class OpenZeppelinRelayerClient {
    * from definitive client rejections (400/401/403/422).
    */
   async submitSponsored(params: RelayerSubmitInput): Promise<RelayerSubmitResult> {
+    if (this.relayerId && "func" in params) {
+      throw new ValidationError(
+        "OpenZeppelin Relayer REST endpoint (RELAYER_ID configured) requires { transactionXdr, network } and does not accept Channels { func, auth } payloads",
+      );
+    }
+
+    const headers = this.buildHeaders({
+      includeJsonContentType: true,
+      idempotencyKey: params.idempotencyKey,
+      correlationId: params.correlationId,
+    });
+
     this.metrics.submissionAttempts += 1;
 
     const requestPayload =
@@ -257,11 +277,7 @@ export class OpenZeppelinRelayerClient {
     try {
       res = await fetch(this.submitUrl, {
         method: "POST",
-        headers: this.buildHeaders({
-          includeJsonContentType: true,
-          idempotencyKey: params.idempotencyKey,
-          correlationId: params.correlationId,
-        }),
+        headers,
         body: JSON.stringify(requestPayload),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
@@ -284,8 +300,7 @@ export class OpenZeppelinRelayerClient {
 
       if (res.status === 409) {
         this.metrics.duplicateConflicts += 1;
-        this.metrics.ambiguousOutcomes += 1;
-        // If the relayer returned an existing transaction record on 409, recover it cleanly.
+        // If the relayer returned an existing transaction record on 409, recover it cleanly without marking ambiguous.
         try {
           const parsed409 = relayerEnvelopeSchema.safeParse(JSON.parse(rawText));
           if (parsed409.success) {
@@ -305,9 +320,25 @@ export class OpenZeppelinRelayerClient {
         } catch {
           // 409 body did not contain JSON transaction record; fall through to ambiguous error.
         }
+        this.metrics.ambiguousOutcomes += 1;
         throw new RelayerSubmissionError(
           `OpenZeppelin Relayer idempotency conflict (HTTP 409)${suffix}`,
           { isAmbiguous: true, httpStatus: 409 },
+        );
+      }
+
+      if (res.status === 404 && params.idempotencyKey !== undefined) {
+        this.metrics.ambiguousOutcomes += 1;
+        throw new RelayerSubmissionError(
+          `OpenZeppelin Relayer idempotency record or transaction not found (HTTP 404)${suffix}`,
+          { isAmbiguous: true, httpStatus: 404 },
+        );
+      }
+
+      if (res.status === 422) {
+        throw new RelayerSubmissionError(
+          `OpenZeppelin Relayer payload mismatch or unprocessable entity (HTTP 422)${suffix}`,
+          { isAmbiguous: false, httpStatus: 422 },
         );
       }
 

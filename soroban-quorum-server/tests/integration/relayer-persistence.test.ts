@@ -1804,4 +1804,130 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
     expect(attemptAfterStaleApi?.leaseToken).toBe(workerLeaseToken);
     expect(attemptAfterStaleApi?.relayerTransactionId).toBeNull();
   });
+
+  it("PR-R4C: marks idempotency_gone_404 safely on 404 recovery, stops submitSponsored retries, respects lease fencing, and handles 422 mismatch", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // 1. Worker receives 404 during idempotent recovery -> persists idempotency_gone_404, releases lease, stops submitSponsored
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Gateway timeout", { isAmbiguous: true, httpStatus: 504 });
+    };
+    await expect(
+      service.submitTransaction(signingRequestId, { channel: "RELAYER", sessionId }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    let recoverySubmitCalls = 0;
+    relayerClient.submitSponsored = async () => {
+      recoverySubmitCalls += 1;
+      throw new RelayerSubmissionError("Transaction gone (HTTP 404)", {
+        isAmbiguous: true,
+        httpStatus: 404,
+      });
+    };
+
+    const tick1 = await runWorkerTick({ db: conn.db, rpcClient, relayerClient, workerId: "w-404" });
+    expect(recoverySubmitCalls).toBe(1);
+    expect(tick1.reconciledFailedRequestIds).not.toContain(signingRequestId);
+
+    const [after404] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+    expect(after404?.status).toBe("TIMEOUT");
+    expect(after404?.lastRelayerStatus).toBe("idempotency_gone_404");
+    expect(after404?.leaseOwner).toBeNull();
+    expect(after404?.leaseToken).toBeNull();
+
+    // Subsequent tick (simulating worker restart) must NOT call submitSponsored again
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient, workerId: "w-404-restart" });
+    expect(recoverySubmitCalls).toBe(1);
+
+    // On-chain / operator reconciliation can still proceed once relayerTransactionId is known
+    const confirmedHash = "f".repeat(64);
+    await conn.db
+      .update(transactionAttempts)
+      .set({ relayerTransactionId: "oz-operator-recovered-404" })
+      .where(eq(transactionAttempts.id, after404!.id));
+    relayerClient.getTransactionStatus = async () => ({
+      status: "CONFIRMED",
+      rawStatus: "confirmed",
+      txHash: confirmedHash,
+      ledgerNumber: 100_470,
+    });
+    const tickReconcile = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(tickReconcile.reconciledExecutedRequestIds).toContain(signingRequestId);
+
+    // 2. Stale worker receiving 404 after losing lease does not overwrite newer worker's lease or status
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: reqFenced, sessionId: sessFenced } =
+      await seedReadySigningRequest(service);
+    await expect(
+      service.submitTransaction(reqFenced, { channel: "RELAYER", sessionId: sessFenced }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    let releaseSlow404!: () => void;
+    const slow404Gate = new Promise<void>((resolve) => {
+      releaseSlow404 = resolve;
+    });
+    let slow404EnteredResolve!: () => void;
+    const slow404Entered = new Promise<void>((resolve) => {
+      slow404EnteredResolve = resolve;
+    });
+    relayerClient.submitSponsored = async () => {
+      slow404EnteredResolve();
+      await slow404Gate;
+      throw new RelayerSubmissionError("Late 404", { isAmbiguous: true, httpStatus: 404 });
+    };
+
+    const slowTick = runWorkerTick({ db: conn.db, rpcClient, relayerClient, workerId: "w-stale" });
+    await slow404Entered;
+
+    const newerToken = crypto.randomUUID();
+    await conn.db
+      .update(transactionAttempts)
+      .set({
+        leaseOwner: "w-newer",
+        leaseToken: newerToken,
+        leaseExpiresAt: sql`NOW() + interval '30 seconds'`,
+      })
+      .where(eq(transactionAttempts.signingRequestId, reqFenced));
+
+    releaseSlow404();
+    await slowTick;
+
+    const [fencedAttempt] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqFenced));
+    expect(fencedAttempt?.leaseOwner).toBe("w-newer");
+    expect(fencedAttempt?.leaseToken).toBe(newerToken);
+    expect(fencedAttempt?.lastRelayerStatus).toBe("unknown_outcome");
+
+    // 3. 422 payload mismatch marks FAILED immediately and permits POST /retry
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: req422, sessionId: sess422 } = await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Payload mismatch (HTTP 422)", {
+        isAmbiguous: false,
+        httpStatus: 422,
+      });
+    };
+    await expect(
+      service.submitTransaction(req422, { channel: "RELAYER", sessionId: sess422 }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+    const reopened = await service.reopenFailedSigningRequest(req422, {
+      reason: "Reopen after 422 mismatch",
+    });
+    expect(reopened.status).toBe("READY");
+  });
 });
