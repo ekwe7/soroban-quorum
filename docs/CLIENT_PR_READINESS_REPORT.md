@@ -16,7 +16,7 @@
 
 ## 2. Shared Smart Account Pagination Verification
 
-Inspected `fetchAllSmartAccounts()` in [api.ts](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/services/api.ts#L455-L482):
+Inspected `fetchAllSmartAccounts()` in [api.ts](../soroban-quorum-client/src/services/api.ts#L455-L482):
 
 - **Zero accounts:** `pageAccounts` is `[]`; `pageAccounts.length === 0` triggers `break`, returning `[]` after `1` call.
 - **Exactly 100 accounts:** `totalAccounts = 100`, `collectedAccounts.length = 100`; `while (100 < 100)` evaluates `false` and terminates after `1` call.
@@ -24,15 +24,15 @@ Inspected `fetchAllSmartAccounts()` in [api.ts](file:///tmp/soroban-quorum-wiref
 - **Multiple pages:** `currentOffset += pageAccounts.length` advances monotonically by exact page length with no overlap or duplicate fetches.
 - **Malformed responses & API failures:** Missing/non-array `accounts` defaults to `[]` and breaks immediately (preventing infinite loops); non-numeric `total` falls back to `collectedAccounts.length` and terminates; rejected `fetchPage` promises propagate cleanly to callers.
 - **Consuming screens & stale-response protection:**
-  - [DashboardPage.tsx](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/pages/DashboardPage.tsx): uses `fetchAllSmartAccounts()` inside `loadDashboardData` with `isCancelled` cleanup + `isMountedRef` + `Retry`.
-  - [SmartAccountsPage.tsx](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/pages/SmartAccountsPage.tsx): uses `fetchAllSmartAccounts()` inside `loadSmartAccounts` with `isCancelled` cleanup + `isMountedRef` + `Retry`.
-  - [CreateSigningRequestPage.tsx](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/pages/CreateSigningRequestPage.tsx): uses `fetchAllSmartAccounts(..., 100)` inside `loadInitialData` with `isCancelled` cleanup + `isMountedRef` + `accountsLoadError` `role="alert"` + `Retry`.
+  - [DashboardPage.tsx](../soroban-quorum-client/src/pages/DashboardPage.tsx): uses `fetchAllSmartAccounts()` inside `loadDashboardData` with `isCancelled` cleanup + `isMountedRef` + `Retry`.
+  - [SmartAccountsPage.tsx](../soroban-quorum-client/src/pages/SmartAccountsPage.tsx): uses `fetchAllSmartAccounts()` inside `loadSmartAccounts` with `isCancelled` cleanup + `isMountedRef` + `Retry`.
+  - [CreateSigningRequestPage.tsx](../soroban-quorum-client/src/pages/CreateSigningRequestPage.tsx): uses `fetchAllSmartAccounts(..., 100)` inside `loadInitialData` with `isCancelled` cleanup + `isMountedRef` + `accountsLoadError` `role="alert"` + `Retry`.
 
 ---
 
 ## 3. Wireframe Compliance
 
-Verified against [SMART_ACCOUNT_PAGINATION_WIREFRAME_COMPARISON.md](file:///tmp/soroban-quorum-wireframe-audit/docs/SMART_ACCOUNT_PAGINATION_WIREFRAME_COMPARISON.md) and the original SVGs in `/home/ekwe/soroban-quorum/docs/design/wireframes/`:
+Verified against [SMART_ACCOUNT_PAGINATION_WIREFRAME_COMPARISON.md](./SMART_ACCOUNT_PAGINATION_WIREFRAME_COMPARISON.md) and the original SVGs in `/home/ekwe/soroban-quorum/docs/design/wireframes/`:
 
 - **Dashboard (`01-dashboard-desktop.svg`):** **MATCH** — no visible SmartAccount pagination controls; renders recent strip + `View All Accounts`, backed by full account retrieval.
 - **Smart Accounts (`02-smart-accounts-desktop.svg`):** **MATCH** — single table without visible pagination; search and `{N} of {M} shown` operate over all fetched accounts.
@@ -43,10 +43,10 @@ Verified against [SMART_ACCOUNT_PAGINATION_WIREFRAME_COMPARISON.md](file:///tmp/
 
 ## 4. API Contract Verification
 
-- **`fullVerify` query support:** `AuditTrailQuery` and `GlobalAuditFeedQuery` in [types/api.ts](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/types/api.ts#L376-L394) and `getAuditTrail()` / `listAuditEvents()` in [api.ts](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/services/api.ts#L423-L450) optionally serialize `fullVerify` while keeping default omission unchanged.
+- **`fullVerify` query support:** `AuditTrailQuery` and `GlobalAuditFeedQuery` in [types/api.ts](../soroban-quorum-client/src/types/api.ts#L376-L394) and `getAuditTrail()` / `listAuditEvents()` in [api.ts](../soroban-quorum-client/src/services/api.ts#L423-L450) optionally serialize `fullVerify` while keeping default omission unchanged.
 - **Four paginated endpoints:** `assertValidPagination(limit, offset, maxLimit)` enforces `1..100` on `listSmartAccounts` & `listSigningRequests` and `1..200` on `getAuditTrail` & `listAuditEvents`, matching `soroban-quorum-server/src/shared/schemas.ts`.
-- **SmartAccount inspection & update:** [SmartAccountDetailPage.tsx](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/pages/SmartAccountDetailPage.tsx) wires `getSmartAccount(id, { inspectWasm: true })` and `updateSmartAccount(id, payload)` (`PATCH /v1/smart-accounts/:id`).
-- **Execution & transaction status semantics:** [types/api.ts](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/types/api.ts#L251-L258) includes `relayerTransactionId?: string | null` on `SubmitTransactionResponse`; [RequestExecutePage.tsx](file:///tmp/soroban-quorum-wireframe-audit/soroban-quorum-client/src/pages/RequestExecutePage.tsx#L782-L845) renders distinct banners for `SUBMITTED`/`TIMEOUT` (*awaiting on-chain confirmation*) vs `SUCCESS` (*confirmed on-chain*) vs `FAILED`.
+- **SmartAccount inspection & update:** [SmartAccountDetailPage.tsx](../soroban-quorum-client/src/pages/SmartAccountDetailPage.tsx) wires `getSmartAccount(id, { inspectWasm: true })` and `updateSmartAccount(id, payload)` (`PATCH /v1/smart-accounts/:id`).
+- **Execution & transaction status semantics:** [types/api.ts](../soroban-quorum-client/src/types/api.ts#L251-L258) includes `relayerTransactionId?: string | null` on `SubmitTransactionResponse`; [RequestExecutePage.tsx](../soroban-quorum-client/src/pages/RequestExecutePage.tsx#L782-L845) renders distinct banners for `SUBMITTED`/`TIMEOUT` (*awaiting on-chain confirmation*) vs `SUCCESS` (*confirmed on-chain*) vs `FAILED`.
 
 ---
 
