@@ -1,4 +1,6 @@
-import { and, desc, eq, inArray, lte } from "drizzle-orm";
+import crypto from "node:crypto";
+import os from "node:os";
+import { and, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type pino from "pino";
 import {
   appendAuditEvent,
@@ -182,30 +184,89 @@ export async function persistPendingRelayerCheck(params: {
   attemptId: string;
   relayerStatus: string;
   resolvedTxHash?: string;
+  expectedLeaseToken?: string;
   now?: Date;
 }): Promise<boolean> {
   const checkTimestamp = params.now ?? new Date();
+  const conditions = [
+    eq(transactionAttempts.id, params.attemptId),
+    inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+  ];
+  if (params.expectedLeaseToken) {
+    conditions.push(eq(transactionAttempts.leaseToken, params.expectedLeaseToken));
+  }
+  const leaseClearPatch = params.expectedLeaseToken
+    ? { leaseOwner: null, leaseToken: null, leaseExpiresAt: null }
+    : {};
+
   const updatedRows = await params.db
     .update(transactionAttempts)
     .set({
       ...(params.resolvedTxHash ? { txHash: params.resolvedTxHash } : {}),
       lastRelayerStatus: params.relayerStatus,
       lastReconciledAt: checkTimestamp,
+      ...leaseClearPatch,
       updatedAt: checkTimestamp,
+    })
+    .where(and(...conditions))
+    .returning({ id: transactionAttempts.id });
+  return updatedRows.length > 0;
+}
+
+async function claimAttemptLease(params: {
+  db: QuorumDb;
+  attemptId: string;
+  workerId: string;
+  leaseToken: string;
+  leaseDurationMs: number;
+}): Promise<boolean> {
+  const claimed = await params.db
+    .update(transactionAttempts)
+    .set({
+      leaseOwner: params.workerId,
+      leaseToken: params.leaseToken,
+      leaseExpiresAt: sql`NOW() + (${params.leaseDurationMs} * interval '1 millisecond')`,
+      updatedAt: sql`NOW()`,
     })
     .where(
       and(
         eq(transactionAttempts.id, params.attemptId),
         inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+        or(
+          isNull(transactionAttempts.leaseExpiresAt),
+          lte(transactionAttempts.leaseExpiresAt, sql`NOW()`),
+        ),
       ),
     )
     .returning({ id: transactionAttempts.id });
-  return updatedRows.length > 0;
+  return claimed.length > 0;
+}
+
+async function releaseAttemptLease(params: {
+  db: QuorumDb;
+  attemptId: string;
+  leaseToken: string;
+}): Promise<void> {
+  await params.db
+    .update(transactionAttempts)
+    .set({
+      leaseOwner: null,
+      leaseToken: null,
+      leaseExpiresAt: null,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(transactionAttempts.id, params.attemptId),
+        eq(transactionAttempts.leaseToken, params.leaseToken),
+        inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+      ),
+    );
 }
 
 /**
- * Polls SUBMITTED signing requests with non-null txHash values outside database locks and
- * commits terminal EXECUTED or FAILED outcomes under FOR UPDATE idempotency guards.
+ * Polls SUBMITTED signing requests with eligible active attempts using per-candidate
+ * database-backed leases (zero DB locks held during HTTP) and lease-token fencing.
  */
 async function reconcileSubmittedRequests(params: {
   db: QuorumDb;
@@ -213,26 +274,38 @@ async function reconcileSubmittedRequests(params: {
   relayerClient?: OpenZeppelinRelayerClient;
   latestLedger: number;
   logger?: pino.Logger;
+  workerId?: string;
+  outboundHttpTimeoutMs?: number;
 }): Promise<{
   reconciledExecutedRequestIds: string[];
   reconciledFailedRequestIds: string[];
 }> {
   const reconciledExecutedRequestIds: string[] = [];
   const reconciledFailedRequestIds: string[] = [];
+  const workerId = params.workerId ?? `${os.hostname()}-${process.pid}`;
+  const workerLeaseMs = Math.max(30_000, (params.outboundHttpTimeoutMs ?? 15_000) + 15_000);
 
-  const submittedRequests = await params.db
-    .select()
+  // Pre-filter eligible candidates using PostgreSQL NOW() so actively leased attempts are skipped.
+  const candidates = await params.db
+    .select({
+      submittedRequest: signingRequests,
+      latestAttempt: transactionAttempts,
+    })
     .from(signingRequests)
-    .where(eq(signingRequests.status, "SUBMITTED"));
+    .innerJoin(transactionAttempts, eq(transactionAttempts.signingRequestId, signingRequests.id))
+    .where(
+      and(
+        eq(signingRequests.status, "SUBMITTED"),
+        inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+        or(
+          isNull(transactionAttempts.leaseExpiresAt),
+          lte(transactionAttempts.leaseExpiresAt, sql`NOW()`),
+        ),
+      ),
+    )
+    .orderBy(desc(transactionAttempts.createdAt));
 
-  for (const submittedRequest of submittedRequests) {
-    const [latestAttempt] = await params.db
-      .select()
-      .from(transactionAttempts)
-      .where(eq(transactionAttempts.signingRequestId, submittedRequest.id))
-      .orderBy(desc(transactionAttempts.createdAt))
-      .limit(1);
-
+  for (const { submittedRequest, latestAttempt } of candidates) {
     const trimmedTxHash = latestAttempt?.txHash?.trim() ?? "";
     const trimmedRelayerTxId = latestAttempt?.relayerTransactionId?.trim() ?? "";
     const trimmedIdempotencyKey = latestAttempt?.idempotencyKey?.trim() ?? "";
@@ -248,12 +321,22 @@ async function reconcileSubmittedRequests(params: {
       (hasAttemptAuthXdrs || Boolean(latestAttempt?.sessionId));
 
     if (
-      !latestAttempt ||
-      (latestAttempt.status !== "SUBMITTED" && latestAttempt.status !== "TIMEOUT") ||
-      (isRelayerAttempt
+      isRelayerAttempt
         ? relayerPollIdentifier.length === 0 && !canIdempotentRecover
-        : trimmedTxHash.length === 0)
+        : trimmedTxHash.length === 0
     ) {
+      continue;
+    }
+
+    const workerLeaseToken = crypto.randomUUID();
+    const acquired = await claimAttemptLease({
+      db: params.db,
+      attemptId: latestAttempt.id,
+      workerId,
+      leaseToken: workerLeaseToken,
+      leaseDurationMs: workerLeaseMs,
+    });
+    if (!acquired) {
       continue;
     }
 
@@ -279,6 +362,11 @@ async function reconcileSubmittedRequests(params: {
             : null;
         }
         if (!authXdrs || authXdrs.length === 0) {
+          await releaseAttemptLease({
+            db: params.db,
+            attemptId: latestAttempt.id,
+            leaseToken: workerLeaseToken,
+          });
           continue;
         }
         try {
@@ -349,6 +437,11 @@ async function reconcileSubmittedRequests(params: {
         lookupOutcome = await params.rpcClient.getTransactionOutcome(trimmedTxHash);
       }
     } catch (lookupError) {
+      await releaseAttemptLease({
+        db: params.db,
+        attemptId: latestAttempt.id,
+        leaseToken: workerLeaseToken,
+      }).catch(() => {});
       params.logger?.warn(
         {
           signingRequestId: submittedRequest.id,
@@ -372,7 +465,7 @@ async function reconcileSubmittedRequests(params: {
       if (isRelayerAttempt && (reconciledRelayerStatus || recoveredRelayerTxId)) {
         if (recoveredRelayerTxId) {
           const checkTimestamp = new Date();
-          await params.db
+          const updatedPending = await params.db
             .update(transactionAttempts)
             .set({
               relayerTransactionId: recoveredRelayerTxId,
@@ -380,22 +473,40 @@ async function reconcileSubmittedRequests(params: {
               status: "SUBMITTED",
               lastRelayerStatus: reconciledRelayerStatus ?? "pending",
               lastReconciledAt: checkTimestamp,
+              leaseOwner: null,
+              leaseToken: null,
+              leaseExpiresAt: null,
               updatedAt: checkTimestamp,
             })
             .where(
               and(
                 eq(transactionAttempts.id, latestAttempt.id),
+                eq(transactionAttempts.leaseToken, workerLeaseToken),
                 inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
               ),
+            )
+            .returning({ id: transactionAttempts.id });
+          if (updatedPending.length === 0) {
+            params.logger?.warn(
+              { signingRequestId: submittedRequest.id, attemptId: latestAttempt.id },
+              "Skipped stale worker recovered-ID update after lease takeover",
             );
+          }
         } else if (reconciledRelayerStatus) {
           await persistPendingRelayerCheck({
             db: params.db,
             attemptId: latestAttempt.id,
             relayerStatus: reconciledRelayerStatus,
             resolvedTxHash: resolvedTxHash || undefined,
+            expectedLeaseToken: workerLeaseToken,
           });
         }
+      } else {
+        await releaseAttemptLease({
+          db: params.db,
+          attemptId: latestAttempt.id,
+          leaseToken: workerLeaseToken,
+        });
       }
       continue;
     }
@@ -413,7 +524,7 @@ async function reconcileSubmittedRequests(params: {
       }
 
       const reconciliationTimestamp = new Date();
-      await databaseTransaction
+      const updatedTerminalAttempts = await databaseTransaction
         .update(transactionAttempts)
         .set({
           ...(recoveredRelayerTxId ? { relayerTransactionId: recoveredRelayerTxId } : {}),
@@ -427,9 +538,23 @@ async function reconcileSubmittedRequests(params: {
           status: resolvedTransition.attemptStatus,
           ledgerNumber: resolvedTransition.ledgerNumber,
           errorMessage: resolvedTransition.errorMessage,
+          leaseOwner: null,
+          leaseToken: null,
+          leaseExpiresAt: null,
           updatedAt: reconciliationTimestamp,
         })
-        .where(eq(transactionAttempts.id, latestAttempt.id));
+        .where(
+          and(
+            eq(transactionAttempts.id, latestAttempt.id),
+            eq(transactionAttempts.leaseToken, workerLeaseToken),
+            inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+          ),
+        )
+        .returning({ id: transactionAttempts.id });
+
+      if (updatedTerminalAttempts.length === 0) {
+        return false;
+      }
 
       await databaseTransaction
         .update(signingRequests)
@@ -510,6 +635,8 @@ export async function runWorkerTick(deps: {
   rpcClient: StellarRpcClient;
   relayerClient?: OpenZeppelinRelayerClient;
   logger?: pino.Logger;
+  workerId?: string;
+  outboundHttpTimeoutMs?: number;
 }): Promise<WorkerTickResult> {
   const latestLedger = await deps.rpcClient.getLatestLedgerSequence();
   const expiredRequestIds: string[] = [];
@@ -660,6 +787,8 @@ export async function runWorkerTick(deps: {
       relayerClient: deps.relayerClient,
       latestLedger,
       logger: deps.logger,
+      workerId: deps.workerId,
+      outboundHttpTimeoutMs: deps.outboundHttpTimeoutMs,
     });
 
   return {
