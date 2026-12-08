@@ -1,11 +1,40 @@
+# Dependencies & package managers
 node_modules/
+.pnpm-store/
+
+# Build & TypeScript outputs
 dist/
 build/
-coverage/
-.env
-.env.local
-*.log
-.DS_Store
+*.tsbuildinfo
 .turbo/
 .vite/
+
+# Test & coverage outputs
+coverage/
+playwright-report/
+test-results/
+artifacts/
+
+# Environment & local secrets (never commit real credentials or keys)
+.env
+.env.local
+.env.*.local
+!.env.example
+*.pem
+*.key
+*.p12
+id_rsa*
+
+# Logs
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Local planning notes
 local-planning/
