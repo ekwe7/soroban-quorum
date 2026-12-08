@@ -251,6 +251,7 @@ export interface ResimulateTransactionResponse {
 export interface SubmitTransactionResponse {
   attemptId: string;
   txHash: string;
+  relayerTransactionId?: string | null;
   status: "SUCCESS" | "FAILED" | "TIMEOUT" | "SUBMITTED";
   ledgerNumber: number | null;
   errorMessage?: string;
@@ -375,6 +376,7 @@ export interface ListSigningRequestsQuery {
 export interface AuditTrailQuery {
   limit?: number;
   offset?: number;
+  fullVerify?: boolean;
 }
 
 export interface GetSmartAccountQuery {
@@ -388,4 +390,5 @@ export interface GlobalAuditFeedQuery {
   actor?: string;
   limit?: number;
   offset?: number;
+  fullVerify?: boolean;
 }

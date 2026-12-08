@@ -293,6 +293,7 @@ const APP_SHELL_STYLES = `
   justify-content: center;
   gap: var(--space-2);
   min-height: 36px;
+  max-width: 100%;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-control);
   border: 1px solid transparent;
@@ -421,6 +422,7 @@ const APP_SHELL_STYLES = `
   line-height: var(--text-meta-line);
   font-weight: var(--text-meta-weight);
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .status-badge--ready { background-color: var(--status-ready-bg); color: var(--status-ready-fg); }
@@ -433,6 +435,7 @@ const APP_SHELL_STYLES = `
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-3);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-card);
@@ -544,7 +547,7 @@ const APP_SHELL_STYLES = `
     top: 0;
     left: 0;
     bottom: 0;
-    width: var(--rail-width-wide);
+    width: min(var(--rail-width-wide), 85vw);
     z-index: var(--z-rail);
     transform: translateX(-100%);
     transition: transform 160ms ease-out;
@@ -590,6 +593,17 @@ const APP_SHELL_STYLES = `
   .btn,
   .touch-target {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 479px) {
+  .main-canvas {
+    padding: var(--space-3);
+  }
+
+  .btn {
+    white-space: normal;
+    text-align: center;
   }
 }
 `;

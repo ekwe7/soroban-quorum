@@ -903,4 +903,54 @@ describe("CreateSigningRequestPage multiple accounts", () => {
     await user.selectOptions(accountSelect, VALID_ACCOUNT_UUID_TWO);
     expect(accountSelect).toHaveValue(VALID_ACCOUNT_UUID_TWO);
   });
+
+  it("requests smart accounts with limit=100 once on mount and paginates when total > 100", async () => {
+    const firstPageAccounts = Array.from({ length: 100 }, (_, index) =>
+      buildSmartAccount({
+        id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+        label: `Account ${index + 1}`,
+      }),
+    );
+    const secondPageAccount = buildSmartAccount({
+      id: VALID_ACCOUNT_UUID_TWO,
+      label: "Account 101",
+    });
+
+    const listSmartAccounts = vi
+      .fn()
+      .mockResolvedValueOnce({ accounts: firstPageAccounts, total: 101 })
+      .mockResolvedValueOnce({ accounts: [secondPageAccount], total: 101 });
+
+    const paginatedClient = buildDefaultClient({ listSmartAccounts });
+    renderCreateRequestPage({ client: paginatedClient });
+
+    const accountSelect = await screen.findByRole("combobox", { name: /SmartAccount/i });
+    expect(within(accountSelect).getByText(/Account 101/)).toBeInTheDocument();
+    expect(listSmartAccounts).toHaveBeenNthCalledWith(1, { limit: 100, offset: 0 });
+    expect(listSmartAccounts).toHaveBeenNthCalledWith(2, { limit: 100, offset: 100 });
+    expect(listSmartAccounts).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders an explicit error state with Retry instead of empty state when smart-account loading fails", async () => {
+    const user = userEvent.setup();
+    const listSmartAccounts = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Invalid smart accounts query parameters"))
+      .mockResolvedValueOnce({
+        accounts: [buildSmartAccount({ label: "Recovered Account" })],
+        total: 1,
+      });
+
+    const failingClient = buildDefaultClient({ listSmartAccounts });
+    renderCreateRequestPage({ client: failingClient });
+
+    const alertBanner = await screen.findByRole("alert");
+    expect(alertBanner).toHaveTextContent("Unable to Load SmartAccounts");
+    expect(screen.queryByText(/No SmartAccounts are registered yet/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    const accountSelect = await screen.findByRole("combobox", { name: /SmartAccount/i });
+    expect(within(accountSelect).getByText(/Recovered Account/)).toBeInTheDocument();
+    expect(listSmartAccounts).toHaveBeenCalledTimes(2);
+  });
 });

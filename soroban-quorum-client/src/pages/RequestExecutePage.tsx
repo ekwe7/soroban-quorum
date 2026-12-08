@@ -781,6 +781,35 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
 
           {submitResult && (
             <div className="execute-result-block" role="status">
+              <div
+                className={`banner ${
+                  submitResult.status === "SUCCESS"
+                    ? "banner--ready"
+                    : submitResult.status === "FAILED"
+                      ? "banner--danger"
+                      : "banner--warn"
+                }`}
+              >
+                <div>
+                  <strong>
+                    {submitResult.status === "SUCCESS"
+                      ? "Transaction Confirmed On-Chain"
+                      : submitResult.status === "FAILED"
+                        ? "Transaction Failed On-Chain"
+                        : "Submitted — Awaiting On-Chain Confirmation"}
+                  </strong>
+                  <p className="text-meta execute-result-note">
+                    {submitResult.status === "SUCCESS"
+                      ? `Finalized at ledger #${submitResult.ledgerNumber ?? "unknown"}.`
+                      : submitResult.status === "FAILED"
+                        ? (submitResult.errorMessage ?? "On-chain execution failed.")
+                        : submitResult.relayerTransactionId
+                          ? "Relayer accepted the submission. Finality is pending until ledger confirmation."
+                          : "Broadcast sent to Soroban RPC. Finality is pending until ledger confirmation."}
+                  </p>
+                </div>
+              </div>
+
               <dl className="execute-meta-grid">
                 <div className="execute-meta-item">
                   <dt className="text-meta">Attempt ID</dt>
@@ -791,9 +820,25 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
                 <div className="execute-meta-item">
                   <dt className="text-meta">Transaction Hash</dt>
                   <dd>
-                    <CopyableIdentifier value={submitResult.txHash} kind="tx" truncate />
+                    {submitResult.txHash ? (
+                      <CopyableIdentifier value={submitResult.txHash} kind="tx" truncate />
+                    ) : (
+                      <span className="text-meta">Pending relayer broadcast</span>
+                    )}
                   </dd>
                 </div>
+                {submitResult.relayerTransactionId && (
+                  <div className="execute-meta-item">
+                    <dt className="text-meta">Relayer Transaction ID</dt>
+                    <dd>
+                      <CopyableIdentifier
+                        value={submitResult.relayerTransactionId}
+                        kind="hash"
+                        truncate
+                      />
+                    </dd>
+                  </div>
+                )}
                 <div className="execute-meta-item">
                   <dt className="text-meta">Broadcast Status</dt>
                   <dd className="text-mono-code">{submitResult.status}</dd>
@@ -803,7 +848,7 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
                   <dd className="text-mono-code">
                     {submitResult.ledgerNumber !== null
                       ? `#${submitResult.ledgerNumber}`
-                      : "Pending"}
+                      : "Pending confirmation"}
                   </dd>
                 </div>
               </dl>

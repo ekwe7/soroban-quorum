@@ -4,7 +4,7 @@ import { CopyableIdentifier } from "../components/domain/CopyableIdentifier";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
 import { StatusBadge } from "../components/domain/StatusBadge";
 import { useNodeStatus } from "../context/NodeStatusContext";
-import { apiClient } from "../services/api";
+import { apiClient, fetchAllSmartAccounts } from "../services/api";
 import { normalizeApiError } from "../services/apiErrors";
 import type {
   ListSigningRequestsQuery,
@@ -86,47 +86,51 @@ export function DashboardPage({ client = apiClient }: DashboardPageProps) {
     };
   }, []);
 
-  const loadDashboardData = useCallback(async () => {
-    if (isMountedRef.current) {
-      setIsLoading(true);
-      setFetchErrorMessage(null);
-    }
-
-    try {
-      const [accountsResponse, requestsResponse] = await Promise.all([
-        client.listSmartAccounts(),
-        client.listSigningRequests(),
-      ]);
-
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      const loadedAccounts = Array.isArray(accountsResponse?.accounts)
-        ? accountsResponse.accounts
-        : [];
-      const loadedRequests = Array.isArray(requestsResponse?.requests)
-        ? requestsResponse.requests
-        : [];
-
-      setSmartAccounts(loadedAccounts);
-      setSigningRequests(loadedRequests);
-      setHasLoadedOnce(true);
-    } catch (caughtError) {
-      if (!isMountedRef.current) {
-        return;
-      }
-      const normalizedError = normalizeApiError(caughtError);
-      setFetchErrorMessage(normalizedError.userMessage);
-    } finally {
+  const loadDashboardData = useCallback(
+    async (isCancelledCheck?: () => boolean) => {
       if (isMountedRef.current) {
-        setIsLoading(false);
+        setIsLoading(true);
+        setFetchErrorMessage(null);
       }
-    }
-  }, [client]);
+
+      try {
+        const [loadedAccounts, requestsResponse] = await Promise.all([
+          fetchAllSmartAccounts((query) => client.listSmartAccounts(query)),
+          client.listSigningRequests(),
+        ]);
+
+        if (!isMountedRef.current || isCancelledCheck?.()) {
+          return;
+        }
+
+        const loadedRequests = Array.isArray(requestsResponse?.requests)
+          ? requestsResponse.requests
+          : [];
+
+        setSmartAccounts(loadedAccounts);
+        setSigningRequests(loadedRequests);
+        setHasLoadedOnce(true);
+      } catch (caughtError) {
+        if (!isMountedRef.current || isCancelledCheck?.()) {
+          return;
+        }
+        const normalizedError = normalizeApiError(caughtError);
+        setFetchErrorMessage(normalizedError.userMessage);
+      } finally {
+        if (isMountedRef.current && !isCancelledCheck?.()) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [client],
+  );
 
   useEffect(() => {
-    void loadDashboardData();
+    let isCancelled = false;
+    void loadDashboardData(() => isCancelled);
+    return () => {
+      isCancelled = true;
+    };
   }, [loadDashboardData]);
 
   const needsSignaturesCount = useMemo(
@@ -773,6 +777,12 @@ const DASHBOARD_PAGE_STYLES = `
   .dashboard-account-item {
     flex-direction: column;
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 479px) {
+  .dashboard-kpi-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 `;

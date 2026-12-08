@@ -25,9 +25,41 @@ export function LedgerStatusBar({
           aria-expanded={isMobileNavigationOpen}
           aria-controls="primary-navigation-rail"
           aria-label="Toggle navigation menu"
+          title="Toggle navigation menu"
           onClick={onToggleMobileNavigation}
         >
-          Menu
+          {isMobileNavigationOpen ? (
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          ) : (
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <line x1="3" y1="6" x2="21" y2="6" />
+              <line x1="3" y1="12" x2="21" y2="12" />
+              <line x1="3" y1="18" x2="21" y2="18" />
+            </svg>
+          )}
         </button>
 
         <span className="status-badge status-badge--muted">{networkLabel}</span>
@@ -52,7 +84,7 @@ export function LedgerStatusBar({
         )}
       </div>
 
-      <div className="top-status-group">
+      <div className="top-status-group top-status-group--actions">
         <button
           type="button"
           className="btn btn-secondary ledger-bar-button"
@@ -83,22 +115,32 @@ export function LedgerStatusBar({
 
 const LEDGER_STATUS_BAR_STYLES = `
 .top-status-bar {
-  height: var(--topbar-height);
+  min-height: var(--topbar-height);
   flex-shrink: 0;
   background-color: var(--bg-surface);
   border-bottom: 1px solid var(--border-default);
-  padding: 0 var(--space-6);
+  padding: var(--space-2) var(--space-6);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
 }
 
 .top-status-group {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
   min-width: 0;
+  max-width: 100%;
+}
+
+.rail-toggle-button {
+  min-height: 36px;
+  width: 36px;
+  padding: 0;
+  flex-shrink: 0;
 }
 
 .ledger-bar-button {
@@ -106,11 +148,24 @@ const LEDGER_STATUS_BAR_STYLES = `
   padding: var(--space-1) var(--space-3);
   font-size: var(--text-meta-size);
   line-height: var(--text-meta-line);
+  max-width: 100%;
 }
 
 @media (max-width: 767px) {
   .top-status-bar {
-    padding: 0 var(--space-4);
+    padding: var(--space-2) var(--space-3);
+  }
+
+  .ledger-bar-button {
+    min-height: 36px;
+    padding: var(--space-1) var(--space-2);
+  }
+}
+
+@media (max-width: 479px) {
+  .top-status-group--actions {
+    width: 100%;
+    justify-content: flex-end;
   }
 }
 `;
