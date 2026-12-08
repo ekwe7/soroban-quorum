@@ -28,7 +28,7 @@ Diagram overview: [Engineering Diagrams Index](./diagrams/README.md).
 ```bash
 docker compose -f infrastructure/docker-compose.yml up -d postgres --wait
 ```
-PostgreSQL binds host port `5437` (`POSTGRES_PORT:-5437` -> `5432`), container name `soroban-quorum-postgres`, persistent volume `soroban_quorum_pgdata`.
+PostgreSQL binds `127.0.0.1:${POSTGRES_PORT:-5437}:5432`, container name `soroban-quorum-postgres`, persistent volume `soroban_quorum_pgdata`.
 
 ### 3.2 Configure, Install, Migrate & Build Server (`soroban-quorum-server/`)
 ```bash
@@ -67,16 +67,34 @@ docker compose -f infrastructure/docker-compose.prod.yml up -d --build
 ```
 - `migrate` acquires the PostgreSQL migration advisory lock (`pg_advisory_lock`) and exits `0` before `api` and `worker` start.
 - `caddy` terminates HTTPS/TLS and proxies `/v1/*`, `/health`, and `/ready` to `api:3001` with `TRUST_PROXY=1`.
-- `worker` writes an atomic heartbeat to `/tmp/soroban-quorum-worker.heartbeat` verified by its Docker `HEALTHCHECK`.
+- `client` runs `nginx:1.27-alpine` as the non-root `nginx` user on unprivileged port `8080` with `cap_drop: ALL` and `no-new-privileges:true`.
+- `worker` writes an atomic heartbeat to `/tmp/soroban-quorum-worker.heartbeat` verified by its Docker `HEALTHCHECK` and uses Pino log redaction (`LOG_REDACT_PATHS`) matching the API logger.
+- All production Dockerfiles and Compose files pin base images by verified SHA256 digest (`node:22-alpine`, `nginx:1.27-alpine`, `postgres:16-alpine`, `caddy:2.9-alpine`).
 
-### 3.5 PostgreSQL Backup & Restore
+### 3.5 PostgreSQL Backup, Retention & Fail-Closed Restore
 ```bash
-# Create checksummed custom-format backup:
+# Create atomic, portable checksummed custom-format backup:
 POSTGRES_CONTAINER=soroban-quorum-postgres ./infrastructure/scripts/backup-postgres.sh ./backups
 
-# Verify SHA-256 and restore:
-POSTGRES_CONTAINER=soroban-quorum-postgres ./infrastructure/scripts/restore-postgres.sh ./backups/soroban_quorum_<timestamp>.dump
+# Optional local retention pruning and mounted off-host copy (e.g., NFS/encrypted mount):
+POSTGRES_CONTAINER=soroban-quorum-postgres \
+  BACKUP_RETENTION_DAYS=14 \
+  BACKUP_OFFSITE_DIR=/mnt/offsite-backups \
+  ./infrastructure/scripts/backup-postgres.sh ./backups
+
+# Verify SHA-256 (fail-closed) and restore (requires explicit overwrite confirmation):
+POSTGRES_CONTAINER=soroban-quorum-postgres \
+  ./infrastructure/scripts/restore-postgres.sh --confirm-overwrite ./backups/soroban_quorum_<timestamp>.dump
 ```
+- **Fail-closed checksum verification:** `restore-postgres.sh` refuses to run `pg_restore` if `<backup.dump>.sha256` is missing, empty, malformed, mismatched in filename, or fails SHA-256 verification.
+- **Overwrite safeguard:** Because `pg_restore --clean --if-exists` drops and recreates database objects, `restore-postgres.sh` requires `--confirm-overwrite` (or `CONFIRM_RESTORE=true`).
+- **Off-host storage:** Local backups alone do not protect against host/disk loss. `BACKUP_OFFSITE_DIR` supports copying and verifying backups to an already-mounted off-host volume; cloud object storage (S3, B2, Restic, `rclone`) requires configuring external provider credentials and encryption outside this repository.
+
+### 3.6 Disaster Recovery Procedure (Database Loss)
+1. **Quiesce writers:** Stop `api` and `worker` (`docker compose -f infrastructure/docker-compose.prod.yml stop api worker`) to prevent partial writes during recovery.
+2. **Provision healthy PostgreSQL:** Ensure `postgres` is running and healthy (`docker compose -f infrastructure/docker-compose.prod.yml up -d postgres --wait`).
+3. **Restore verified dump:** Run `./infrastructure/scripts/restore-postgres.sh --confirm-overwrite <backup.dump>` (this enforces SHA-256 verification before executing `pg_restore`).
+4. **Verify schema & audit integrity:** Run `migrate` (`docker compose -f infrastructure/docker-compose.prod.yml run --rm migrate`), start `api` and `worker`, verify `GET /ready` returns `200`, check worker heartbeat health, and run audit-chain verification (`GET /v1/audit/verify`) against your off-host anchored `event_hash`.
 
 ---
 
