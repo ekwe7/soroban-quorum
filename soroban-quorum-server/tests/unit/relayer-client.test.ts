@@ -38,8 +38,7 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
       }) as typeof fetch;
 
       const client = new OpenZeppelinRelayerClient({
-        url: "https://relayer.example.test",
-        relayerId: "stellar-testnet-1",
+        url: "https://channels.example.test/testnet",
         apiKey: "secret-relayer-key",
       });
 
@@ -48,9 +47,7 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
         auth: ["AAAA_AUTH_1"],
       });
 
-      expect(capturedUrl).toBe(
-        "https://relayer.example.test/api/v1/relayers/stellar-testnet-1/transactions",
-      );
+      expect(capturedUrl).toBe("https://channels.example.test/testnet");
       expect(capturedMethod).toBe("POST");
       expect(capturedHeaders.Authorization).toBe("Bearer secret-relayer-key");
       expect(capturedHeaders["Content-Type"]).toBe("application/json");
@@ -273,7 +270,97 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
       expect(metrics.submissionAccepted).toBe(2);
       expect(metrics.duplicateConflicts).toBe(2);
       expect(metrics.rateLimitedCount).toBe(1);
-      expect(metrics.ambiguousOutcomes).toBe(3);
+      expect(metrics.ambiguousOutcomes).toBe(2);
+    });
+
+    it("PR-R4C: guards REST vs Channels payloads, classifies 404 (idempotent vs non-idempotent) and 422, and validates Idempotency-Key", async () => {
+      let fetchCalls = 0;
+      globalThis.fetch = (async () => {
+        fetchCalls += 1;
+        return new Response(JSON.stringify({ data: { id: "oz-ok", status: "pending" } }), {
+          status: 200,
+        });
+      }) as typeof fetch;
+
+      // 1. REST client (relayerId set) rejects Channels { func, auth } with zero HTTP requests
+      const restClient = new OpenZeppelinRelayerClient({
+        url: "https://relayer.example.test",
+        relayerId: "stellar-testnet",
+      });
+      await expect(restClient.submitSponsored({ func: "AAAA", auth: [] })).rejects.toBeInstanceOf(
+        ValidationError,
+      );
+      expect(fetchCalls).toBe(0);
+
+      // REST client accepts { transactionXdr, network }
+      await restClient.submitSponsored({ transactionXdr: "AAAA", network: "testnet" });
+      expect(fetchCalls).toBe(1);
+
+      // Channels client (relayerId unset) accepts { func, auth }
+      const channelsClient = new OpenZeppelinRelayerClient({
+        url: "https://channels.example.test/testnet",
+      });
+      await channelsClient.submitSponsored({ func: "AAAA", auth: [] });
+      expect(fetchCalls).toBe(2);
+
+      // 2. Idempotency-Key boundary validation (1..255 visible ASCII) before fetch
+      for (const badKey of ["", "   ", "a".repeat(256), "bad\nkey", "non-ascii-é"]) {
+        await expect(
+          channelsClient.submitSponsored({ func: "AAAA", auth: [], idempotencyKey: badKey }),
+        ).rejects.toBeInstanceOf(ValidationError);
+      }
+      expect(fetchCalls).toBe(2);
+
+      for (const okKey of ["a", "k".repeat(255), "6f1c2a9e-3b6d-4f2e-9c1a-0d7e5b2f8a41"]) {
+        await channelsClient.submitSponsored({ func: "AAAA", auth: [], idempotencyKey: okKey });
+      }
+      expect(fetchCalls).toBe(5);
+
+      // 3. 404 with idempotencyKey is ambiguous; 404 without idempotencyKey is non-ambiguous
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ error: "Transaction gone" }), {
+          status: 404,
+        })) as typeof fetch;
+      try {
+        await channelsClient.submitSponsored({
+          func: "AAAA",
+          auth: [],
+          idempotencyKey: "6f1c2a9e-3b6d-4f2e-9c1a-0d7e5b2f8a41",
+        });
+        expect.unreachable("Expected 404 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(true);
+        expect((err as RelayerSubmissionError).httpStatus).toBe(404);
+      }
+
+      try {
+        await channelsClient.submitSponsored({ func: "AAAA", auth: [] });
+        expect.unreachable("Expected non-idempotent 404 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(false);
+        expect((err as RelayerSubmissionError).httpStatus).toBe(404);
+      }
+
+      // 4. 422 payload mismatch is definitive non-ambiguous rejection
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({ error: "Idempotency-Key reused with a different request payload" }),
+          { status: 422 },
+        )) as typeof fetch;
+      try {
+        await channelsClient.submitSponsored({
+          func: "AAAA",
+          auth: [],
+          idempotencyKey: "6f1c2a9e-3b6d-4f2e-9c1a-0d7e5b2f8a41",
+        });
+        expect.unreachable("Expected 422 error");
+      } catch (err) {
+        expect(err).toBeInstanceOf(RelayerSubmissionError);
+        expect((err as RelayerSubmissionError).isAmbiguous).toBe(false);
+        expect((err as RelayerSubmissionError).httpStatus).toBe(422);
+      }
     });
   });
 

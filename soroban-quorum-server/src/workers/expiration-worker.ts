@@ -318,6 +318,7 @@ async function reconcileSubmittedRequests(params: {
       Boolean(params.relayerClient) &&
       relayerPollIdentifier.length === 0 &&
       trimmedIdempotencyKey.length > 0 &&
+      latestAttempt?.lastRelayerStatus !== "idempotency_gone_404" &&
       (hasAttemptAuthXdrs || Boolean(latestAttempt?.sessionId));
 
     if (
@@ -394,6 +395,23 @@ async function reconcileSubmittedRequests(params: {
             lookupOutcome = { status: "NOT_FOUND", ledgerNumber: null };
           }
         } catch (recoveryError) {
+          if (recoveryError instanceof RelayerSubmissionError && recoveryError.httpStatus === 404) {
+            const persisted = await persistPendingRelayerCheck({
+              db: params.db,
+              attemptId: latestAttempt.id,
+              relayerStatus: "idempotency_gone_404",
+              expectedLeaseToken: workerLeaseToken,
+            });
+            params.logger?.warn(
+              {
+                signingRequestId: submittedRequest.id,
+                attemptId: latestAttempt.id,
+                persisted,
+              },
+              "Relayer returned HTTP 404 during idempotent recovery; halts further submitSponsored retries",
+            );
+            continue;
+          }
           if (recoveryError instanceof RelayerSubmissionError && !recoveryError.isAmbiguous) {
             reconciledRelayerStatus = "rejected";
             lookupOutcome = {
