@@ -9,6 +9,7 @@ import { createHealthRoutes } from "./routes/health.js";
 import { createSmartAccountRoutes } from "./routes/smart-accounts.js";
 import { createSigningRequestRoutes } from "./routes/signing-requests.js";
 import { createAuditRoutes } from "./routes/audit.js";
+import { LOG_REDACT_PATHS } from "./worker.js";
 import { createOperatorAuthHook } from "./middleware/auth.js";
 import { createRateLimitHook } from "./middleware/rate-limit.js";
 import { CoSigningService } from "./services/co-signing-service.js";
@@ -26,7 +27,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     trustProxy: opts.config.trustProxy,
     logger: {
       level: opts.config.logLevel,
-      redact: ["req.headers.authorization", "res.headers.set-cookie"],
+      redact: LOG_REDACT_PATHS,
     },
   });
 

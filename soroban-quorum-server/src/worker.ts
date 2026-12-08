@@ -8,6 +8,94 @@ import { StellarRpcClient } from "./integrations/stellar/index.js";
 import { OpenZeppelinRelayerClient } from "./integrations/openzeppelin/index.js";
 import { runWorkerTick } from "./workers/expiration-worker.js";
 
+const SENSITIVE_SECRET_KEYS = [
+  "authorization",
+  "cookie",
+  "token",
+  "accessToken",
+  "bearerToken",
+  "refreshToken",
+  "operatorApiToken",
+  "apiKey",
+  "relayerApiKey",
+  "relayerAuth",
+  "privateKey",
+  "secretKey",
+  "signingKey",
+  "secret",
+  "password",
+  "databaseUrl",
+  "credentials",
+  "signatureHex",
+  "signedAuthEntryXdr",
+  "signedTransactionXdr",
+  "clientDataJSON",
+  "authenticatorData",
+  "attestationObject",
+] as const;
+
+export const LOG_REDACT_PATHS: string[] = [
+  "req.headers.authorization",
+  "req.headers.cookie",
+  'req.headers["x-api-key"]',
+  "res.headers.set-cookie",
+  'res.headers["set-cookie"]',
+  "headers.authorization",
+  "headers.cookie",
+  'headers["x-api-key"]',
+  "*.headers.authorization",
+  "*.headers.cookie",
+  '*.headers["x-api-key"]',
+  "*.*.headers.authorization",
+  "*.*.headers.cookie",
+  '*.*.headers["x-api-key"]',
+  '*.["set-cookie"]',
+  '["x-api-key"]',
+  '*.["x-api-key"]',
+  '*.*.["x-api-key"]',
+  "err.headers.authorization",
+  "err.config.headers.authorization",
+  "err.response.headers.authorization",
+  "err.response.config.headers.authorization",
+  "err.request.headers.authorization",
+  'err.headers["x-api-key"]',
+  'err.config.headers["x-api-key"]',
+  'err.response.headers["x-api-key"]',
+  'err.response.config.headers["x-api-key"]',
+  "webauthn.signature",
+  "*.webauthn.signature",
+  "*.*.webauthn.signature",
+  "assertion.signature",
+  "*.assertion.signature",
+  "response.signature",
+  "*.response.signature",
+  ...SENSITIVE_SECRET_KEYS.flatMap((key) => [
+    key,
+    `*.${key}`,
+    `*.*.${key}`,
+    `*.*.*.${key}`,
+    `*.[*].${key}`,
+    `[*].${key}`,
+  ]),
+];
+
+/**
+ * Creates the Pino logger for the background worker with secret/credential redaction enabled.
+ */
+export function createWorkerLogger(
+  level: string,
+  destination?: pino.DestinationStream,
+): pino.Logger {
+  const options: pino.LoggerOptions = {
+    level,
+    redact: {
+      paths: LOG_REDACT_PATHS,
+      censor: "[Redacted]",
+    },
+  };
+  return destination ? pino(options, destination) : pino(options);
+}
+
 export interface WorkerHeartbeatPayload {
   status: "started" | "ok" | "tick_error";
   pid: number;
@@ -59,7 +147,7 @@ export async function isWorkerHeartbeatHealthy(
 
 async function main() {
   const config = loadConfig();
-  const logger = pino({ level: config.logLevel });
+  const logger = createWorkerLogger(config.logLevel);
   const { pool, db } = createDatabase(config.databaseUrl);
   const rpcClient = new StellarRpcClient(
     config.sorobanRpcUrl,

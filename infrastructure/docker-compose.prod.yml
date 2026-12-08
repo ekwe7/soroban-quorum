@@ -2,7 +2,7 @@ name: soroban-quorum-prod
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-quorum}
@@ -36,6 +36,10 @@ services:
       context: ../soroban-quorum-server
       dockerfile: ../infrastructure/Dockerfile.server
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -77,6 +81,10 @@ services:
       context: ../soroban-quorum-server
       dockerfile: ../infrastructure/Dockerfile.server
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -114,12 +122,16 @@ services:
       args:
         VITE_API_BASE_URL: ""
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       api:
         condition: service_healthy
 
   caddy:
-    image: caddy:2.9-alpine
+    image: caddy:2.9-alpine@sha256:b4e3952384eb9524a887633ce65c752dd7c71314d2c2acf98cd5c715aaa534f0
     restart: unless-stopped
     depends_on:
       api:
