@@ -1,0 +1,622 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  Account,
+  Address,
+  Keypair,
+  Networks,
+  Operation,
+  StrKey,
+  TransactionBuilder,
+  xdr,
+} from "@stellar/stellar-sdk";
+import { loadConfig } from "../../src/config/index.js";
+import {
+  createDatabase,
+  eq,
+  runMigrations,
+  signingRequests,
+  smartAccounts,
+  transactionAttempts,
+  type DatabaseConnection,
+} from "../../src/database/index.js";
+import { OpenZeppelinRelayerClient } from "../../src/integrations/openzeppelin/index.js";
+import { StellarRpcClient } from "../../src/integrations/stellar/index.js";
+import {
+  CoSigningService,
+  rethrowIfActiveClaimConflict,
+} from "../../src/services/co-signing-service.js";
+import { ConflictError } from "../../src/shared/errors.js";
+import { persistPendingRelayerCheck, runWorkerTick } from "../../src/workers/expiration-worker.js";
+
+const SAMPLE_ACCOUNT_C = StrKey.encodeContract(Buffer.alloc(32, 0x55));
+const SAMPLE_TARGET_C = StrKey.encodeContract(Buffer.alloc(32, 0x66));
+const ED25519_VERIFIER_C = "CAAVTMCBXEIBPR64EAASKFXERVPYFZA2JYP5A3BG6PESWEFUJX5IHKN4";
+const V08_WASM_HASH = "c514d35ea67eaea9bfc1fb3327854c0c06111bc1ddebd4fe217c504c1004b9e1";
+
+function buildSimulatedTxXdr(contractId: string, expirationLedger: number): string {
+  const sourceKeypair = Keypair.random();
+  const entry = new xdr.SorobanAuthorizationEntry({
+    credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
+      new xdr.SorobanAddressCredentials({
+        address: Address.fromString(contractId).toScAddress(),
+        nonce: xdr.Int64.fromString("919191"),
+        signatureExpirationLedger: expirationLedger,
+        signature: xdr.ScVal.scvVoid(),
+      }),
+    ),
+    rootInvocation: new xdr.SorobanAuthorizedInvocation({
+      function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
+        new xdr.InvokeContractArgs({
+          contractAddress: Address.fromString(SAMPLE_TARGET_C).toScAddress(),
+          functionName: "transfer",
+          args: [],
+        }),
+      ),
+      subInvocations: [],
+    }),
+  });
+
+  const op = Operation.invokeContractFunction({
+    contract: SAMPLE_TARGET_C,
+    function: "transfer",
+    args: [],
+    auth: [entry],
+  });
+  const account = new Account(sourceKeypair.publicKey(), "1");
+  const tx = new TransactionBuilder(account, {
+    fee: "100",
+    networkPassphrase: Networks.TESTNET,
+  })
+    .addOperation(op)
+    .setTimeout(30)
+    .build();
+  return tx.toXDR();
+}
+
+function createMockRpcClient(): StellarRpcClient {
+  const rpc = new StellarRpcClient("https://rpc.example.test", Networks.TESTNET, 5000);
+  rpc.getLatestLedgerSequence = async () => 100_000;
+  rpc.verifyNetworkPassphrase = async () => {};
+  rpc.getContractWasmHash = async () => ({
+    wasmHashHex: V08_WASM_HASH,
+    inferredScheme: "preimage-v1",
+  });
+  rpc.getTransactionOutcome = async () => ({ status: "NOT_FOUND", ledgerNumber: null });
+  return rpc;
+}
+
+describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation", () => {
+  const cfg = loadConfig({
+    NODE_ENV: "test",
+    DATABASE_URL:
+      process.env.DATABASE_URL ??
+      "postgresql://quorum:quorum_dev_password@127.0.0.1:5437/soroban_quorum",
+    STELLAR_NETWORK_PASSPHRASE: Networks.TESTNET,
+    SOROBAN_RPC_URL: "https://rpc.example.test",
+    OPERATOR_API_TOKEN: "integration-test-operator-token",
+    RELAYER_URL: "https://relayer.example.test/v1/transactions",
+  });
+
+  let conn: DatabaseConnection;
+
+  beforeAll(async () => {
+    await runMigrations(cfg.databaseUrl);
+    conn = createDatabase(cfg.databaseUrl);
+  });
+
+  beforeEach(async () => {
+    await conn.db.delete(smartAccounts);
+  });
+
+  afterAll(async () => {
+    await conn.pool.end();
+  });
+
+  async function seedReadySigningRequest(service: CoSigningService) {
+    const account = await service.registerSmartAccount({
+      contractId: SAMPLE_ACCOUNT_C,
+      label: "PR-R1 Vault",
+    });
+    const kp = Keypair.random();
+    const pubHex = Buffer.from(kp.rawPublicKey()).toString("hex");
+    const created = await service.createSigningRequest({
+      smartAccountId: account.id,
+      title: "PR-R1 Relayer Persistence Test",
+      requiredThreshold: 1,
+      contextRuleIds: [0],
+      simulatedTransactionXdr: buildSimulatedTxXdr(SAMPLE_ACCOUNT_C, 100_500),
+      allowWalletMutation: false,
+      allowShortExpirationForTest: false,
+      participants: [
+        {
+          signerType: "ED25519_EXTERNAL",
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: pubHex,
+        },
+      ],
+    });
+
+    const entry = created.entries[0]!;
+    const activeSession = created.sessions[0]!;
+    const sigHex = Buffer.from(kp.sign(Buffer.from(entry.authDigestHex, "hex"))).toString("hex");
+    await service.submitSignature(created.id, {
+      signerType: "ED25519_EXTERNAL",
+      authorizationEntryId: entry.id,
+      sessionId: activeSession.id,
+      expectedFrozenContextHash: created.frozenContextHash,
+      verifierAddress: ED25519_VERIFIER_C,
+      publicKeyHex: pubHex,
+      signatureHex: sigHex,
+    });
+
+    return {
+      smartAccountId: account.id,
+      signingRequestId: created.id,
+      sessionId: activeSession.id,
+    };
+  }
+
+  it("applies 0000->0001->0002 migration cleanly on an isolated fresh schema and preserves pre-existing records", async () => {
+    const schemaName = `pr_r1_mig_${crypto.randomUUID().replace(/-/g, "")}`;
+    const migrationsDir = path.resolve(process.cwd(), "src/database/migrations");
+    const sql0 = fs.readFileSync(path.join(migrationsDir, "0000_initial.sql"), "utf8");
+    const sql1 = fs.readFileSync(path.join(migrationsDir, "0001_audit_checkpoints.sql"), "utf8");
+    const sql2 = fs.readFileSync(path.join(migrationsDir, "0002_relayer_persistence.sql"), "utf8");
+
+    const client = await conn.pool.connect();
+    try {
+      await client.query(`CREATE SCHEMA "${schemaName}"`);
+      await client.query(`SET search_path TO "${schemaName}"`);
+      await client.query(sql0);
+      await client.query(sql1);
+
+      const accountId = crypto.randomUUID();
+      const requestId = crypto.randomUUID();
+      const attemptId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO smart_accounts (id, contract_id, network_passphrase, label, auth_digest_scheme)
+         VALUES ($1, $2, $3, $4, 'preimage-v1')`,
+        [accountId, SAMPLE_ACCOUNT_C, Networks.TESTNET, "Pre-0002 Account"],
+      );
+      await client.query(
+        `INSERT INTO signing_requests
+          (id, smart_account_id, title, status, required_threshold, min_expiration_ledger, host_function_xdr, invocation_summary, frozen_context_json, frozen_context_hash)
+         VALUES ($1, $2, 'Legacy Request', 'SUBMITTED', 1, 100500, 'AAAA', '{}'::jsonb, '{}'::jsonb, $3)`,
+        [requestId, accountId, "a".repeat(64)],
+      );
+      await client.query(
+        `INSERT INTO transaction_attempts
+          (id, signing_request_id, submission_channel, status, tx_hash)
+         VALUES ($1, $2, 'RELAYER', 'SUBMITTED', 'legacy-relayer-id')`,
+        [attemptId, requestId],
+      );
+
+      // Apply 0002_relayer_persistence.sql on top of populated pre-0002 tables
+      await client.query(sql2);
+
+      const { rows } = await client.query(
+        `SELECT id, tx_hash, relayer_transaction_id, idempotency_key, last_relayer_status, last_reconciled_at
+         FROM transaction_attempts WHERE id = $1`,
+        [attemptId],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].tx_hash).toBe("legacy-relayer-id");
+      expect(rows[0].relayer_transaction_id).toBeNull();
+      expect(rows[0].idempotency_key).toBeNull();
+      expect(rows[0].last_relayer_status).toBeNull();
+      expect(rows[0].last_reconciled_at).toBeNull();
+    } finally {
+      await client.query(`SET search_path TO public`).catch(() => {});
+      await client.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => {});
+      client.release();
+    }
+  });
+
+  it("persists relayerTransactionId, txHash, idempotencyKey, and reconciliation metadata independently and handles null relayer IDs", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const relayerUuid = "oz-relayer-uuid-001";
+    const initialTxHash = "1".repeat(64);
+    const finalTxHash = "2".repeat(64);
+
+    relayerClient.submitSponsored = async () => ({
+      txHash: initialTxHash,
+      transactionId: relayerUuid,
+    });
+
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+
+    const submitResult = await service.submitTransaction(signingRequestId, {
+      channel: "RELAYER",
+      sessionId,
+    });
+    expect(submitResult.txHash).toBe(initialTxHash);
+
+    const [attemptAfterSubmit] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submitResult.attemptId));
+
+    expect(attemptAfterSubmit?.relayerTransactionId).toBe(relayerUuid);
+    expect(attemptAfterSubmit?.txHash).toBe(initialTxHash);
+    expect(attemptAfterSubmit?.idempotencyKey).toBeTruthy();
+    expect(attemptAfterSubmit?.lastRelayerStatus).toBe("PENDING");
+    expect(attemptAfterSubmit?.lastReconciledAt).toBeInstanceOf(Date);
+
+    // Poll 1: PENDING -> updates lastRelayerStatus & lastReconciledAt without creating duplicate attempt
+    const polledIds: string[] = [];
+    relayerClient.getTransactionStatus = async (id) => {
+      polledIds.push(id);
+      if (polledIds.length === 1) {
+        return { status: "PENDING" };
+      }
+      return { status: "CONFIRMED", txHash: finalTxHash, ledgerNumber: 100_123 };
+    };
+
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(polledIds).toEqual([relayerUuid]);
+
+    // Poll 2: CONFIRMED -> updates txHash & terminal SUCCESS while keeping relayerTransactionId intact
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(polledIds).toEqual([relayerUuid, relayerUuid]);
+
+    const attempts = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, signingRequestId));
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.relayerTransactionId).toBe(relayerUuid);
+    expect(attempts[0]?.txHash).toBe(finalTxHash);
+    expect(attempts[0]?.status).toBe("SUCCESS");
+    expect(attempts[0]?.lastRelayerStatus).toBe("CONFIRMED");
+    expect(attempts[0]?.ledgerNumber).toBe(100_123);
+
+    // Null relayerTransactionId case (e.g. omitted transactionId in response)
+    await conn.db.delete(smartAccounts);
+    relayerClient.submitSponsored = async () => ({
+      txHash: "3".repeat(64),
+    });
+    const { signingRequestId: req2Id, sessionId: sess2Id } = await seedReadySigningRequest(service);
+    const submit2 = await service.submitTransaction(req2Id, {
+      channel: "RELAYER",
+      sessionId: sess2Id,
+    });
+    const [attempt2] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submit2.attemptId));
+    expect(attempt2?.relayerTransactionId).toBeNull();
+    expect(attempt2?.txHash).toBe("3".repeat(64));
+  });
+
+  it("recovers a pending relayer attempt with null txHash after simulated process restart", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+
+    const relayerId = "oz-recovered-id-999";
+    const confirmedHash = "4".repeat(64);
+    const attemptId = crypto.randomUUID();
+
+    // Simulate crash recovery state: signing_request=SUBMITTED, tx_hash=NULL, relayer_transaction_id set
+    await conn.db
+      .update(signingRequests)
+      .set({ status: "SUBMITTED" })
+      .where(eq(signingRequests.id, signingRequestId));
+    await conn.db.insert(transactionAttempts).values({
+      id: attemptId,
+      signingRequestId,
+      sessionId,
+      submissionChannel: "RELAYER",
+      status: "SUBMITTED",
+      relayerTransactionId: relayerId,
+      idempotencyKey: crypto.randomUUID(),
+      txHash: null,
+      lastRelayerStatus: "PENDING",
+      lastReconciledAt: new Date(Date.now() - 10_000),
+    });
+
+    // Simulate fresh DB connection / restarted worker process
+    const restartedConn = createDatabase(cfg.databaseUrl);
+    try {
+      const polled: string[] = [];
+      relayerClient.getTransactionStatus = async (id) => {
+        polled.push(id);
+        return { status: "CONFIRMED", txHash: confirmedHash, ledgerNumber: 100_200 };
+      };
+
+      const res = await runWorkerTick({
+        db: restartedConn.db,
+        rpcClient,
+        relayerClient,
+      });
+
+      expect(polled).toEqual([relayerId]);
+      expect(res.reconciledExecutedRequestIds).toContain(signingRequestId);
+
+      const [updatedAttempt] = await restartedConn.db
+        .select()
+        .from(transactionAttempts)
+        .where(eq(transactionAttempts.id, attemptId));
+      expect(updatedAttempt?.txHash).toBe(confirmedHash);
+      expect(updatedAttempt?.relayerTransactionId).toBe(relayerId);
+      expect(updatedAttempt?.status).toBe("SUCCESS");
+    } finally {
+      await restartedConn.pool.end();
+    }
+  });
+
+  it("enforces active-attempt uniqueness at DB layer, allows historical FAILED attempts, handles concurrent submits, and rolls back failed tx", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+
+    // Historical FAILED attempt must NOT block a new active SUBMITTED attempt
+    await conn.db.insert(transactionAttempts).values({
+      id: crypto.randomUUID(),
+      signingRequestId,
+      sessionId,
+      submissionChannel: "RELAYER",
+      status: "FAILED",
+      errorMessage: "Historical failure",
+    });
+
+    // Concurrent submission attempts: exactly one succeeds, one fails with ConflictError (409)
+    relayerClient.submitSponsored = async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      return { txHash: "5".repeat(64), transactionId: "oz-concurrent-1" };
+    };
+
+    const results = await Promise.allSettled([
+      service.submitTransaction(signingRequestId, { channel: "RELAYER", sessionId }),
+      service.submitTransaction(signingRequestId, { channel: "RELAYER", sessionId }),
+    ]);
+
+    const fulfilled = results.filter((r) => r.status === "fulfilled");
+    const rejected = results.filter((r) => r.status === "rejected");
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect((rejected[0] as PromiseRejectedResult).reason).toBeInstanceOf(ConflictError);
+
+    // Direct DB insert of a second active attempt (SUBMITTED or TIMEOUT) must fail with 23505 and roll back transaction
+    await expect(
+      conn.db.transaction(async (tx) => {
+        await tx
+          .update(signingRequests)
+          .set({ title: "Should Roll Back" })
+          .where(eq(signingRequests.id, signingRequestId));
+
+        await tx.insert(transactionAttempts).values({
+          id: crypto.randomUUID(),
+          signingRequestId,
+          sessionId,
+          submissionChannel: "RELAYER",
+          status: "TIMEOUT",
+        });
+      }),
+    ).rejects.toThrow();
+
+    const [reqAfterRollback] = await conn.db
+      .select()
+      .from(signingRequests)
+      .where(eq(signingRequests.id, signingRequestId));
+    expect(reqAfterRollback?.title).toBe("PR-R1 Relayer Persistence Test");
+  });
+
+  it("rejects duplicate idempotency keys and propagates unrelated 23505 errors without misclassifying as active-submission ConflictError", async () => {
+    const rpcClient = createMockRpcClient();
+    const service = new CoSigningService({ config: cfg, db: conn.db, rpcClient });
+    const { signingRequestId, sessionId } = await seedReadySigningRequest(service);
+
+    const existingAttemptId = crypto.randomUUID();
+    const sharedIdempotencyKey = crypto.randomUUID();
+    await conn.db.insert(transactionAttempts).values({
+      id: existingAttemptId,
+      signingRequestId,
+      sessionId,
+      submissionChannel: "RELAYER",
+      status: "FAILED",
+      idempotencyKey: sharedIdempotencyKey,
+    });
+
+    const extractPgFields = (err: unknown): { code?: unknown; constraint?: unknown } => {
+      let cur: unknown = err;
+      for (let i = 0; i < 5 && cur; i += 1) {
+        const pgErr = cur as { code?: unknown; constraint?: unknown; cause?: unknown };
+        if (pgErr.code) {
+          return { code: pgErr.code, constraint: pgErr.constraint };
+        }
+        cur = pgErr.cause;
+      }
+      return {};
+    };
+
+    // 1 & 2: Duplicate idempotency_key -> Postgres 23505 on tx_attempts_idempotency_key_unique -> NOT ConflictError
+    let dupKeyError: unknown;
+    try {
+      await conn.db.insert(transactionAttempts).values({
+        id: crypto.randomUUID(),
+        signingRequestId,
+        sessionId,
+        submissionChannel: "RELAYER",
+        status: "FAILED",
+        idempotencyKey: sharedIdempotencyKey,
+      });
+    } catch (err) {
+      dupKeyError = err;
+    }
+    expect(dupKeyError).toBeDefined();
+    expect(extractPgFields(dupKeyError)).toEqual({
+      code: "23505",
+      constraint: "tx_attempts_idempotency_key_unique",
+    });
+    try {
+      rethrowIfActiveClaimConflict(dupKeyError, signingRequestId);
+      expect.unreachable("Expected rethrowIfActiveClaimConflict to throw");
+    } catch (propagated) {
+      expect(propagated).toBe(dupKeyError);
+      expect(propagated).not.toBeInstanceOf(ConflictError);
+    }
+
+    // 3: Duplicate PK -> Postgres 23505 on transaction_attempts_pkey -> NOT ConflictError
+    let pkError: unknown;
+    try {
+      await conn.db.insert(transactionAttempts).values({
+        id: existingAttemptId,
+        signingRequestId,
+        sessionId,
+        submissionChannel: "RELAYER",
+        status: "FAILED",
+      });
+    } catch (err) {
+      pkError = err;
+    }
+    expect(pkError).toBeDefined();
+    expect(extractPgFields(pkError)).toEqual({
+      code: "23505",
+      constraint: "transaction_attempts_pkey",
+    });
+    try {
+      rethrowIfActiveClaimConflict(pkError, signingRequestId);
+      expect.unreachable("Expected rethrowIfActiveClaimConflict to throw");
+    } catch (propagated) {
+      expect(propagated).toBe(pkError);
+      expect(propagated).not.toBeInstanceOf(ConflictError);
+    }
+  });
+
+  it("guards PENDING reconciliation updates so terminal SUCCESS/FAILED rows cannot be clobbered while SUBMITTED/TIMEOUT rows update cleanly", async () => {
+    const rpcClient = createMockRpcClient();
+    const service = new CoSigningService({ config: cfg, db: conn.db, rpcClient });
+    const { signingRequestId: req1, sessionId: sess1 } = await seedReadySigningRequest(service);
+
+    const terminalTime = new Date("2026-12-08T05:00:00.000Z");
+    const stalePendingTime = new Date("2026-12-08T05:05:00.000Z");
+
+    // 4a: Terminal SUCCESS attempt must NOT be overwritten by late PENDING check
+    const successAttemptId = crypto.randomUUID();
+    await conn.db.insert(transactionAttempts).values({
+      id: successAttemptId,
+      signingRequestId: req1,
+      sessionId: sess1,
+      submissionChannel: "RELAYER",
+      status: "SUCCESS",
+      lastRelayerStatus: "CONFIRMED",
+      lastReconciledAt: terminalTime,
+    });
+    const updatedSuccess = await persistPendingRelayerCheck({
+      db: conn.db,
+      attemptId: successAttemptId,
+      relayerStatus: "PENDING",
+      now: stalePendingTime,
+    });
+    expect(updatedSuccess).toBe(false);
+    const [afterSuccess] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, successAttemptId));
+    expect(afterSuccess?.lastRelayerStatus).toBe("CONFIRMED");
+    expect(afterSuccess?.lastReconciledAt?.toISOString()).toBe(terminalTime.toISOString());
+
+    // 4b: Terminal FAILED attempt must NOT be overwritten by late PENDING check
+    const failedAttemptId = crypto.randomUUID();
+    await conn.db.insert(transactionAttempts).values({
+      id: failedAttemptId,
+      signingRequestId: req1,
+      sessionId: sess1,
+      submissionChannel: "RELAYER",
+      status: "FAILED",
+      lastRelayerStatus: "FAILED",
+      lastReconciledAt: terminalTime,
+    });
+    const updatedFailed = await persistPendingRelayerCheck({
+      db: conn.db,
+      attemptId: failedAttemptId,
+      relayerStatus: "PENDING",
+      now: stalePendingTime,
+    });
+    expect(updatedFailed).toBe(false);
+    const [afterFailed] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, failedAttemptId));
+    expect(afterFailed?.lastRelayerStatus).toBe("FAILED");
+
+    // 5a: Active SUBMITTED attempt updates cleanly
+    const submittedAttemptId = crypto.randomUUID();
+    await conn.db.insert(transactionAttempts).values({
+      id: submittedAttemptId,
+      signingRequestId: req1,
+      sessionId: sess1,
+      submissionChannel: "RELAYER",
+      status: "SUBMITTED",
+      relayerTransactionId: "oz-active-submitted",
+    });
+    const updatedSubmitted = await persistPendingRelayerCheck({
+      db: conn.db,
+      attemptId: submittedAttemptId,
+      relayerStatus: "PENDING",
+      now: stalePendingTime,
+    });
+    expect(updatedSubmitted).toBe(true);
+    const [afterSubmitted] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, submittedAttemptId));
+    expect(afterSubmitted?.lastRelayerStatus).toBe("PENDING");
+    expect(afterSubmitted?.lastReconciledAt?.toISOString()).toBe(stalePendingTime.toISOString());
+
+    // 5b: Active TIMEOUT attempt updates cleanly (on a distinct signing request due to active unique index)
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: req2, sessionId: sess2 } = await seedReadySigningRequest(service);
+    const timeoutAttemptId = crypto.randomUUID();
+    await conn.db.insert(transactionAttempts).values({
+      id: timeoutAttemptId,
+      signingRequestId: req2,
+      sessionId: sess2,
+      submissionChannel: "RELAYER",
+      status: "TIMEOUT",
+      relayerTransactionId: "oz-active-timeout",
+    });
+    const updatedTimeout = await persistPendingRelayerCheck({
+      db: conn.db,
+      attemptId: timeoutAttemptId,
+      relayerStatus: "PENDING",
+      now: stalePendingTime,
+    });
+    expect(updatedTimeout).toBe(true);
+    const [afterTimeout] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, timeoutAttemptId));
+    expect(afterTimeout?.lastRelayerStatus).toBe("PENDING");
+    expect(afterTimeout?.lastReconciledAt?.toISOString()).toBe(stalePendingTime.toISOString());
+  });
+});
