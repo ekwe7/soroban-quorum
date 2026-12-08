@@ -249,7 +249,7 @@ async function reconcileSubmittedRequests(params: {
       if (isRelayerAttempt && params.relayerClient) {
         const relayerStatus =
           await params.relayerClient.getTransactionStatus(relayerPollIdentifier);
-        reconciledRelayerStatus = relayerStatus.status;
+        reconciledRelayerStatus = relayerStatus.rawStatus || relayerStatus.status;
         const relayerResolvedHash = relayerStatus.txHash?.trim();
         if (relayerResolvedHash) {
           resolvedTxHash = relayerResolvedHash;
@@ -266,6 +266,7 @@ async function reconcileSubmittedRequests(params: {
             errorMessage: relayerStatus.errorMessage ?? "Relayer transaction FAILED",
           };
         } else {
+          // PENDING, PROCESSING, and UNKNOWN keep polling without destructive FAILED transition.
           lookupOutcome = {
             status: "NOT_FOUND",
             ledgerNumber: relayerStatus.ledgerNumber ?? null,

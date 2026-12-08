@@ -63,7 +63,10 @@ import {
   writeAuthPayload,
   type ContractSigner,
 } from "../integrations/stellar/index.js";
-import type { OpenZeppelinRelayerClient } from "../integrations/openzeppelin/index.js";
+import type {
+  OpenZeppelinRelayerClient,
+  RelayerSubmitResult,
+} from "../integrations/openzeppelin/index.js";
 import { evaluateAccountWasmDrift } from "../workers/expiration-worker.js";
 
 export interface CoSigningServiceDeps {
@@ -2002,7 +2005,8 @@ export class CoSigningService {
       | { channel: "RELAYER"; sessionId?: string },
   ): Promise<{
     attemptId: string;
-    txHash: string;
+    txHash: string | null;
+    relayerTransactionId?: string | null;
     status: "SUCCESS" | "FAILED" | "TIMEOUT" | "SUBMITTED";
     ledgerNumber: number | null;
     errorMessage?: string;
@@ -2113,7 +2117,7 @@ export class CoSigningService {
 
     // Phase 2 & 3 (Relayer): broadcast externally without holding DB locks, then finalize claim.
     if (input.channel === "RELAYER") {
-      let relayerResponse: { txHash: string; transactionId?: string };
+      let relayerResponse: RelayerSubmitResult;
       try {
         relayerResponse = await this.relayerClient!.submitSponsored({
           func: claimTransactionResult.hostFunctionXdr,
@@ -2136,13 +2140,12 @@ export class CoSigningService {
 
       await this.db.transaction(async (databaseTransaction) => {
         const finalizationTimestamp = new Date();
-        const persistedRelayerTxId = relayerResponse.transactionId?.trim() || null;
         await databaseTransaction
           .update(transactionAttempts)
           .set({
             txHash: relayerResponse.txHash,
-            relayerTransactionId: persistedRelayerTxId,
-            lastRelayerStatus: "PENDING",
+            relayerTransactionId: relayerResponse.relayerTransactionId,
+            lastRelayerStatus: relayerResponse.rawStatus,
             lastReconciledAt: finalizationTimestamp,
             status: "SUBMITTED",
             updatedAt: finalizationTimestamp,
@@ -2162,7 +2165,8 @@ export class CoSigningService {
           payload: {
             attemptId: claimTransactionResult.attemptId,
             txHash: relayerResponse.txHash,
-            relayerTransactionId: persistedRelayerTxId,
+            relayerTransactionId: relayerResponse.relayerTransactionId,
+            relayerStatus: relayerResponse.rawStatus,
           },
         });
       });
@@ -2170,6 +2174,7 @@ export class CoSigningService {
       return {
         attemptId: claimTransactionResult.attemptId,
         txHash: relayerResponse.txHash,
+        relayerTransactionId: relayerResponse.relayerTransactionId,
         status: "SUBMITTED",
         ledgerNumber: null,
       };

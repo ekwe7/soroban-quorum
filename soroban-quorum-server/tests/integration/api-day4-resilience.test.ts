@@ -135,13 +135,16 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
     });
     let nextSubmitJobId = confirmedRelayerJobId;
     relayerClient.submitSponsored = async () => ({
-      txHash: nextSubmitJobId,
-      transactionId: nextSubmitJobId,
+      relayerTransactionId: nextSubmitJobId,
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
     });
     relayerClient.getTransactionStatus = async (transactionId) => {
       if (transactionId === confirmedRelayerJobId) {
         return {
           status: "CONFIRMED",
+          rawStatus: "confirmed",
           txHash: revealedChainTxHash,
           ledgerNumber: 100_250,
         };
@@ -149,11 +152,13 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
       if (transactionId === failedRelayerJobId) {
         return {
           status: "FAILED",
+          rawStatus: "failed",
+          txHash: null,
           ledgerNumber: 100_251,
           errorMessage: "Relayer simulation reverted",
         };
       }
-      return { status: "PENDING" };
+      return { status: "PENDING", rawStatus: "pending", txHash: null, ledgerNumber: null };
     };
 
     const application = await buildApp({

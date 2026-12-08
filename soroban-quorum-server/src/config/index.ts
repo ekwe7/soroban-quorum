@@ -147,6 +147,10 @@ const envSchema = z
       .string()
       .optional()
       .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
+    RELAYER_ID: z
+      .string()
+      .optional()
+      .transform((v) => (v && v.trim().length > 0 ? v.trim() : undefined)),
     WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(500).default(5000),
     WORKER_HEARTBEAT_FILE: z
       .string()
@@ -245,6 +249,7 @@ export interface QuorumConfig {
   webauthnAllowedOrigins: string[];
   relayerUrl?: string;
   relayerApiKey?: string;
+  relayerId?: string;
   workerPollIntervalMs: number;
   workerHeartbeatFile: string;
   outboundHttpTimeoutMs: number;
@@ -289,6 +294,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     webauthnAllowedOrigins: allowedOrigins,
     relayerUrl: raw.RELAYER_URL,
     relayerApiKey: raw.RELAYER_API_KEY,
+    relayerId: raw.RELAYER_ID,
     workerPollIntervalMs: raw.WORKER_POLL_INTERVAL_MS,
     workerHeartbeatFile: raw.WORKER_HEARTBEAT_FILE,
     outboundHttpTimeoutMs: raw.OUTBOUND_HTTP_TIMEOUT_MS,
@@ -327,6 +333,7 @@ export function redactConfigForLogs(config: QuorumConfig): Record<string, unknow
     webauthnRpId: config.webauthnRpId,
     webauthnAllowedOrigins: config.webauthnAllowedOrigins,
     relayerUrl: config.relayerUrl ?? null,
+    relayerId: config.relayerId ?? null,
     relayerApiKeyConfigured: Boolean(config.relayerApiKey),
     workerPollIntervalMs: config.workerPollIntervalMs,
     outboundHttpTimeoutMs: config.outboundHttpTimeoutMs,
