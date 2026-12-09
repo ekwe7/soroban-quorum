@@ -1,8 +1,9 @@
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, preHandlerHookHandler } from "fastify";
 import { sql } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
 import type { QuorumDb } from "../database/index.js";
 import type { StellarRpcClient } from "../integrations/stellar/index.js";
+import { formatPrometheusMetrics, getRelayerOperationalMetrics } from "../modules/metrics/index.js";
 import type { PublicRuntimeConfigDto } from "../shared/types.js";
 
 /**
@@ -46,6 +47,7 @@ export function createHealthRoutes(dependencies: {
   config: QuorumConfig;
   db: QuorumDb;
   rpcClient: StellarRpcClient;
+  operatorAuthHook?: preHandlerHookHandler;
 }): FastifyPluginAsync {
   return async (fastifyApplication) => {
     fastifyApplication.get("/health", async () => ({
@@ -75,5 +77,20 @@ export function createHealthRoutes(dependencies: {
     fastifyApplication.get("/v1/config", async (): Promise<PublicRuntimeConfigDto> => {
       return buildPublicRuntimeConfig(dependencies.config);
     });
+
+    fastifyApplication.get(
+      "/v1/metrics",
+      dependencies.operatorAuthHook ? { preHandler: dependencies.operatorAuthHook } : {},
+      async (request, reply) => {
+        const snapshot = await getRelayerOperationalMetrics(dependencies.db);
+        const acceptHeader = String(request.headers.accept ?? "");
+        if (acceptHeader.includes("text/plain")) {
+          return reply
+            .type("text/plain; version=0.0.4; charset=utf-8")
+            .send(formatPrometheusMetrics(snapshot));
+        }
+        return snapshot;
+      },
+    );
   };
 }

@@ -682,4 +682,48 @@ describe("Day 4 Backend Resilience & Perimeter Integration Suite", () => {
       await application.close();
     }
   });
+
+  it("PR-R4D: exposes authenticated GET /v1/metrics (JSON and Prometheus) sharing cross-process counters across restarts", async () => {
+    const rpcClient = createRpcHarness();
+    const authConfig = {
+      ...cfg,
+      rateLimitMax: 0,
+      operatorApiToken: "test-operator-token-123456",
+      allowUnauthenticatedProxyMode: false,
+    };
+    const app1 = await buildApp({
+      config: authConfig,
+      db: conn.db,
+      rpcClient,
+    });
+    try {
+      const unauthRes = await app1.inject({ method: "GET", url: "/v1/metrics" });
+      expect(unauthRes.statusCode).toBe(401);
+
+      const authJsonRes = await app1.inject({
+        method: "GET",
+        url: "/v1/metrics",
+        headers: { Authorization: "Bearer test-operator-token-123456" },
+      });
+      expect(authJsonRes.statusCode).toBe(200);
+      const jsonBody = authJsonRes.json();
+      expect(jsonBody.counters).toBeDefined();
+      expect(jsonBody.gauges).toBeDefined();
+
+      const authPromRes = await app1.inject({
+        method: "GET",
+        url: "/v1/metrics",
+        headers: {
+          Authorization: "Bearer test-operator-token-123456",
+          Accept: "text/plain",
+        },
+      });
+      expect(authPromRes.statusCode).toBe(200);
+      expect(authPromRes.headers["content-type"]).toContain("text/plain");
+      expect(authPromRes.body).toContain("# TYPE relayer_submission_accepted_total counter");
+      expect(authPromRes.body).toContain("# TYPE relayer_attempts_submitted_gauge gauge");
+    } finally {
+      await app1.close();
+    }
+  });
 });

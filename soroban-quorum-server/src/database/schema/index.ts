@@ -161,6 +161,8 @@ export const transactionAttempts = pgTable("transaction_attempts", {
   leaseOwner: text("lease_owner"),
   leaseToken: uuid("lease_token"),
   leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  nextRetryAt: timestamp("next_retry_at", { withTimezone: true }),
+  retryCount: integer("retry_count").notNull().default(0),
   ledgerNumber: integer("ledger_number"),
   errorMessage: text("error_message"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -185,4 +187,10 @@ export const auditCheckpoints = pgTable("audit_checkpoints", {
   checkpointSeq: bigint("checkpoint_seq", { mode: "number" }).notNull().unique(),
   eventHash: text("event_hash").notNull(),
   verifiedAt: timestamp("verified_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const relayerMetricsCounters = pgTable("relayer_metrics_counters", {
+  metricName: text("metric_name").primaryKey(),
+  metricValue: bigint("metric_value", { mode: "number" }).notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });

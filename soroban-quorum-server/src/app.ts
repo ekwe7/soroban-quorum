@@ -77,6 +77,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     db: opts.db,
     rpcClient: opts.rpcClient,
     relayerClient: opts.relayerClient,
+    logger: app.log,
   });
 
   const operatorAuthHook = createOperatorAuthHook(opts.config);
@@ -86,6 +87,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
       config: opts.config,
       db: opts.db,
       rpcClient: opts.rpcClient,
+      operatorAuthHook,
     }),
   );
   await app.register(createSmartAccountRoutes(service, operatorAuthHook));

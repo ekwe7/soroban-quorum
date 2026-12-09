@@ -6,6 +6,7 @@ import { loadConfig, redactConfigForLogs } from "./config/index.js";
 import { createDatabase } from "./database/index.js";
 import { StellarRpcClient } from "./integrations/stellar/index.js";
 import { OpenZeppelinRelayerClient } from "./integrations/openzeppelin/index.js";
+import { getRelayerOperationalMetrics, incrementRelayerMetrics } from "./modules/metrics/index.js";
 import { runWorkerTick } from "./workers/expiration-worker.js";
 
 const SENSITIVE_SECRET_KEYS = [
@@ -186,8 +187,16 @@ async function main() {
       });
       await writeWorkerHeartbeat(config.workerHeartbeatFile, "ok");
       logger.info(res, "Worker tick complete");
+      const metricsSnapshot = await getRelayerOperationalMetrics(db).catch(() => null);
+      if (metricsSnapshot) {
+        logger.info(
+          { event: "WORKER_METRICS_SNAPSHOT", metrics: metricsSnapshot },
+          "WORKER_METRICS_SNAPSHOT",
+        );
+      }
     } catch (err) {
       await writeWorkerHeartbeat(config.workerHeartbeatFile, "tick_error").catch(() => {});
+      await incrementRelayerMetrics(db, { relayer_worker_tick_error_total: 1 }, logger);
       logger.error({ err: err instanceof Error ? err.message : String(err) }, "Worker tick failed");
     }
     if (config.workerRunOnce) break;

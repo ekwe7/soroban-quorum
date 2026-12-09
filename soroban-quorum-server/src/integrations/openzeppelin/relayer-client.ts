@@ -27,6 +27,7 @@ export interface RelayerSubmitResult {
   txHash: string | null;
   rawStatus: string;
   status: RelayerTransactionStatus;
+  duplicateConflict?: boolean;
 }
 
 export interface RelayerTransactionStatusOutcome {
@@ -160,17 +161,20 @@ function extractRelayerErrorDetail(rawText: string): string {
   return trimmed.slice(0, 300);
 }
 
-function parseRetryAfterMs(headerValue: string | null): number | undefined {
+export const MAX_RETRY_AFTER_MS = 300_000;
+
+export function parseRetryAfterMs(headerValue: string | null): number | undefined {
   if (!headerValue) return undefined;
   const trimmed = headerValue.trim();
   if (!trimmed) return undefined;
   const seconds = Number(trimmed);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return Math.round(seconds * 1000);
+  if (Number.isFinite(seconds)) {
+    if (seconds < 0) return undefined;
+    return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
   }
   const dateMs = Date.parse(trimmed);
   if (Number.isFinite(dateMs)) {
-    return Math.max(0, dateMs - Date.now());
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, dateMs - Date.now()));
   }
   return undefined;
 }
@@ -314,6 +318,7 @@ export class OpenZeppelinRelayerClient {
                 txHash: record409.hash ?? record409.txHash ?? null,
                 rawStatus: mapped409.rawStatus,
                 status: mapped409.status,
+                duplicateConflict: true,
               };
             }
           }

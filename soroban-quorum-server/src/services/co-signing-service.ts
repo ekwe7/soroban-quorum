@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type pino from "pino";
 import { TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import { and, asc, count, desc, eq, ilike, inArray, or, sql, type SQL } from "drizzle-orm";
 import type { QuorumConfig } from "../config/index.js";
@@ -25,6 +26,8 @@ import {
   ValidationError,
 } from "../shared/errors.js";
 import { escapeLikePattern } from "../shared/schemas.js";
+import { incrementRelayerMetrics } from "../modules/metrics/index.js";
+import { computeEffectiveRetryDelayMs } from "../workers/retry-schedule.js";
 import type {
   AuditEntityType,
   AuthDigestScheme,
@@ -75,6 +78,7 @@ export interface CoSigningServiceDeps {
   db: QuorumDb;
   rpcClient: StellarRpcClient;
   relayerClient?: OpenZeppelinRelayerClient;
+  logger?: Pick<pino.Logger, "warn">;
 }
 
 type QuorumDatabaseTransaction = Parameters<Parameters<QuorumDb["transaction"]>[0]>[0];
@@ -116,12 +120,14 @@ export class CoSigningService {
   private readonly db: QuorumDb;
   private readonly rpcClient: StellarRpcClient;
   private readonly relayerClient?: OpenZeppelinRelayerClient;
+  private readonly logger?: Pick<pino.Logger, "warn">;
 
   constructor(deps: CoSigningServiceDeps) {
     this.config = deps.config;
     this.db = deps.db;
     this.rpcClient = deps.rpcClient;
     this.relayerClient = deps.relayerClient;
+    this.logger = deps.logger;
   }
 
   async registerSmartAccount(input: {
@@ -2067,8 +2073,14 @@ export class CoSigningService {
     idempotencyKey: string | null,
     errorMessage: string,
     expectedLeaseToken?: string | null,
+    nextRetryDelayMs?: number,
   ): Promise<boolean> {
     const truncatedError = errorMessage.slice(0, 500);
+    const hasRetryDelay =
+      typeof nextRetryDelayMs === "number" &&
+      Number.isFinite(nextRetryDelayMs) &&
+      nextRetryDelayMs >= 0;
+    const safeDelayMs = hasRetryDelay ? Math.round(nextRetryDelayMs) : undefined;
     return this.applyGuardedAttemptTransitionCommitted({
       signingRequestId,
       attemptId,
@@ -2079,6 +2091,12 @@ export class CoSigningService {
         lastRelayerStatus: "unknown_outcome",
         lastReconciledAt: new Date(),
         errorMessage: truncatedError,
+        ...(safeDelayMs !== undefined
+          ? {
+              nextRetryAt: sql`NOW() + (${safeDelayMs} * interval '1 millisecond')`,
+              retryCount: 1,
+            }
+          : {}),
       },
       requestStatus: "SUBMITTED",
       auditEventType: "TRANSACTION_TIMEOUT_RELAYER",
@@ -2267,21 +2285,60 @@ export class CoSigningService {
             : !(broadcastError instanceof QuorumError && broadcastError.statusCode < 500);
 
         if (isAmbiguous) {
-          await this.markRelayerAttemptAmbiguousCommitted(
+          const isRateLimited =
+            broadcastError instanceof RelayerSubmissionError && broadcastError.httpStatus === 429;
+          const isDuplicateConflict =
+            broadcastError instanceof RelayerSubmissionError && broadcastError.httpStatus === 409;
+          const scheduleDecision = isRateLimited
+            ? computeEffectiveRetryDelayMs({
+                retryCount: 0,
+                retryAfterMs: broadcastError.retryAfterMs,
+              })
+            : undefined;
+          const persisted = await this.markRelayerAttemptAmbiguousCommitted(
             signingRequestId,
             claimTransactionResult.attemptId,
             claimTransactionResult.idempotencyKey,
             transportErrorMessage,
             claimTransactionResult.apiLeaseToken,
+            scheduleDecision?.delayMs,
           );
+          if (persisted) {
+            await incrementRelayerMetrics(
+              this.db,
+              {
+                relayer_submission_ambiguous_total: 1,
+                ...(isDuplicateConflict ? { relayer_duplicate_conflict_total: 1 } : {}),
+                ...(isRateLimited
+                  ? {
+                      relayer_rate_limited_total: 1,
+                      relayer_retry_scheduled_total: 1,
+                      ...(scheduleDecision?.usedRetryAfter
+                        ? { relayer_retry_delayed_total: 1 }
+                        : {}),
+                    }
+                  : {}),
+              },
+              this.logger,
+            );
+          }
         } else {
-          await this.finalizeFailedSubmissionAttemptCommitted(
+          const persisted = await this.finalizeFailedSubmissionAttemptCommitted(
             signingRequestId,
             claimTransactionResult.attemptId,
             "relayer",
             transportErrorMessage,
             claimTransactionResult.apiLeaseToken,
           );
+          if (persisted) {
+            await incrementRelayerMetrics(
+              this.db,
+              {
+                relayer_submission_rejected_total: 1,
+              },
+              this.logger,
+            );
+          }
         }
 
         if (broadcastError instanceof QuorumError) {
@@ -2290,7 +2347,7 @@ export class CoSigningService {
         throw new BlockchainSubmissionError(transportErrorMessage);
       }
 
-      await this.applyGuardedAttemptTransitionCommitted({
+      const persistedAccept = await this.applyGuardedAttemptTransitionCommitted({
         signingRequestId,
         attemptId: claimTransactionResult.attemptId,
         allowedAttemptStatuses: ["SUBMITTED", "TIMEOUT"],
@@ -2312,6 +2369,16 @@ export class CoSigningService {
           relayerStatus: relayerResponse.rawStatus,
         },
       });
+      if (persistedAccept) {
+        await incrementRelayerMetrics(
+          this.db,
+          {
+            relayer_submission_accepted_total: 1,
+            ...(relayerResponse.duplicateConflict ? { relayer_duplicate_conflict_total: 1 } : {}),
+          },
+          this.logger,
+        );
+      }
 
       return {
         attemptId: claimTransactionResult.attemptId,

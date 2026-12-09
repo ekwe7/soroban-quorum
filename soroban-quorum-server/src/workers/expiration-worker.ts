@@ -15,7 +15,9 @@ import {
   OpenZeppelinRelayerClient,
   RelayerSubmissionError,
 } from "../integrations/openzeppelin/index.js";
+import { incrementRelayerMetrics } from "../modules/metrics/index.js";
 import type { AuthDigestScheme } from "../shared/types.js";
+import { computeEffectiveRetryDelayMs } from "./retry-schedule.js";
 
 export interface WorkerTickResult {
   latestLedger: number;
@@ -219,7 +221,7 @@ async function claimAttemptLease(params: {
   workerId: string;
   leaseToken: string;
   leaseDurationMs: number;
-}): Promise<boolean> {
+}): Promise<{ acquired: boolean }> {
   const claimed = await params.db
     .update(transactionAttempts)
     .set({
@@ -236,10 +238,42 @@ async function claimAttemptLease(params: {
           isNull(transactionAttempts.leaseExpiresAt),
           lte(transactionAttempts.leaseExpiresAt, sql`NOW()`),
         ),
+        or(
+          isNull(transactionAttempts.nextRetryAt),
+          lte(transactionAttempts.nextRetryAt, sql`NOW()`),
+        ),
       ),
     )
     .returning({ id: transactionAttempts.id });
-  return claimed.length > 0;
+  return { acquired: claimed.length > 0 };
+}
+
+async function scheduleAttemptRetryAndReleaseLease(params: {
+  db: QuorumDb;
+  attemptId: string;
+  leaseToken: string;
+  delayMs: number;
+}): Promise<boolean> {
+  const safeDelayMs = Math.max(0, Math.round(params.delayMs));
+  const updated = await params.db
+    .update(transactionAttempts)
+    .set({
+      nextRetryAt: sql`NOW() + (${safeDelayMs} * interval '1 millisecond')`,
+      retryCount: sql`${transactionAttempts.retryCount} + 1`,
+      leaseOwner: null,
+      leaseToken: null,
+      leaseExpiresAt: null,
+      updatedAt: sql`NOW()`,
+    })
+    .where(
+      and(
+        eq(transactionAttempts.id, params.attemptId),
+        eq(transactionAttempts.leaseToken, params.leaseToken),
+        inArray(transactionAttempts.status, ["SUBMITTED", "TIMEOUT"]),
+      ),
+    )
+    .returning({ id: transactionAttempts.id });
+  return updated.length > 0;
 }
 
 async function releaseAttemptLease(params: {
@@ -301,6 +335,10 @@ async function reconcileSubmittedRequests(params: {
           isNull(transactionAttempts.leaseExpiresAt),
           lte(transactionAttempts.leaseExpiresAt, sql`NOW()`),
         ),
+        or(
+          isNull(transactionAttempts.nextRetryAt),
+          lte(transactionAttempts.nextRetryAt, sql`NOW()`),
+        ),
       ),
     )
     .orderBy(desc(transactionAttempts.createdAt));
@@ -329,22 +367,37 @@ async function reconcileSubmittedRequests(params: {
       continue;
     }
 
+    const hadExpiredLease = latestAttempt.leaseExpiresAt !== null;
     const workerLeaseToken = crypto.randomUUID();
-    const acquired = await claimAttemptLease({
+    const claimResult = await claimAttemptLease({
       db: params.db,
       attemptId: latestAttempt.id,
       workerId,
       leaseToken: workerLeaseToken,
       leaseDurationMs: workerLeaseMs,
     });
-    if (!acquired) {
+    if (!claimResult.acquired) {
+      await incrementRelayerMetrics(
+        params.db,
+        { relayer_worker_claim_conflict_total: 1 },
+        params.logger,
+      );
       continue;
     }
+    await incrementRelayerMetrics(
+      params.db,
+      {
+        relayer_worker_lease_acquired_total: 1,
+        ...(hadExpiredLease ? { relayer_worker_lease_expired_takeover_total: 1 } : {}),
+      },
+      params.logger,
+    );
 
     let lookupOutcome: TransactionLookupOutcome;
     let resolvedTxHash = trimmedTxHash;
     let reconciledRelayerStatus: string | null = null;
     let recoveredRelayerTxId: string | null = null;
+    let recoveredDuplicateConflict = false;
     try {
       if (isRelayerAttempt && params.relayerClient && relayerPollIdentifier.length === 0) {
         // Crash/timeout recovery before relayerTransactionId was persisted: re-submit idempotently
@@ -380,6 +433,7 @@ async function reconcileSubmittedRequests(params: {
           recoveredRelayerTxId = recovered.relayerTransactionId;
           relayerPollIdentifier = recovered.relayerTransactionId;
           reconciledRelayerStatus = recovered.rawStatus || recovered.status;
+          recoveredDuplicateConflict = Boolean(recovered.duplicateConflict);
           if (recovered.txHash) {
             resolvedTxHash = recovered.txHash;
           }
@@ -402,6 +456,13 @@ async function reconcileSubmittedRequests(params: {
               relayerStatus: "idempotency_gone_404",
               expectedLeaseToken: workerLeaseToken,
             });
+            if (persisted) {
+              await incrementRelayerMetrics(
+                params.db,
+                { relayer_idempotency_gone_total: 1 },
+                params.logger,
+              );
+            }
             params.logger?.warn(
               {
                 signingRequestId: submittedRequest.id,
@@ -455,17 +516,45 @@ async function reconcileSubmittedRequests(params: {
         lookupOutcome = await params.rpcClient.getTransactionOutcome(trimmedTxHash);
       }
     } catch (lookupError) {
-      await releaseAttemptLease({
+      const retryAfterMs =
+        lookupError instanceof RelayerSubmissionError ? lookupError.retryAfterMs : undefined;
+      const isRateLimited =
+        lookupError instanceof RelayerSubmissionError && lookupError.httpStatus === 429;
+      const isDuplicateConflict =
+        lookupError instanceof RelayerSubmissionError && lookupError.httpStatus === 409;
+      const scheduleDecision = computeEffectiveRetryDelayMs({
+        retryCount: latestAttempt.retryCount,
+        retryAfterMs,
+      });
+      const scheduled = await scheduleAttemptRetryAndReleaseLease({
         db: params.db,
         attemptId: latestAttempt.id,
         leaseToken: workerLeaseToken,
-      }).catch(() => {});
+        delayMs: scheduleDecision.delayMs,
+      }).catch(() => false);
+
+      if (scheduled) {
+        await incrementRelayerMetrics(
+          params.db,
+          {
+            relayer_retry_scheduled_total: 1,
+            ...(isRateLimited ? { relayer_rate_limited_total: 1 } : {}),
+            ...(isDuplicateConflict ? { relayer_duplicate_conflict_total: 1 } : {}),
+            ...(scheduleDecision.usedRetryAfter ? { relayer_retry_delayed_total: 1 } : {}),
+            ...(scheduleDecision.capReached ? { relayer_retry_cap_reached_total: 1 } : {}),
+          },
+          params.logger,
+        );
+      }
+
       params.logger?.warn(
         {
           signingRequestId: submittedRequest.id,
           attemptId: latestAttempt.id,
           txHash: trimmedTxHash,
           submissionChannel: latestAttempt.submissionChannel,
+          scheduled,
+          retryDelayMs: scheduleDecision.delayMs,
           error: lookupError instanceof Error ? lookupError.message : String(lookupError),
         },
         "Failed to poll submitted transaction outcome",
@@ -508,6 +597,12 @@ async function reconcileSubmittedRequests(params: {
             params.logger?.warn(
               { signingRequestId: submittedRequest.id, attemptId: latestAttempt.id },
               "Skipped stale worker recovered-ID update after lease takeover",
+            );
+          } else if (recoveredDuplicateConflict) {
+            await incrementRelayerMetrics(
+              params.db,
+              { relayer_duplicate_conflict_total: 1 },
+              params.logger,
             );
           }
         } else if (reconciledRelayerStatus) {
@@ -641,6 +736,19 @@ async function reconcileSubmittedRequests(params: {
         reconciledExecutedRequestIds.push(submittedRequest.id);
       } else {
         reconciledFailedRequestIds.push(submittedRequest.id);
+      }
+      if (isRelayerAttempt) {
+        await incrementRelayerMetrics(
+          params.db,
+          {
+            ...(recoveredRelayerTxId ? { relayer_submission_recovered_total: 1 } : {}),
+            ...(recoveredDuplicateConflict ? { relayer_duplicate_conflict_total: 1 } : {}),
+            ...(resolvedTransition.requestStatus === "EXECUTED"
+              ? { relayer_reconciliation_success_total: 1 }
+              : { relayer_reconciliation_failure_total: 1 }),
+          },
+          params.logger,
+        );
       }
     }
   }

@@ -18,6 +18,7 @@ import {
   auditEvents,
   createDatabase,
   eq,
+  relayerMetricsCounters,
   runMigrations,
   signingRequests,
   signingSessions,
@@ -25,6 +26,11 @@ import {
   transactionAttempts,
   type DatabaseConnection,
 } from "../../src/database/index.js";
+import {
+  formatPrometheusMetrics,
+  getRelayerOperationalMetrics,
+  incrementRelayerMetrics,
+} from "../../src/modules/metrics/index.js";
 import {
   OpenZeppelinRelayerClient,
   RelayerSubmissionError,
@@ -1929,5 +1935,406 @@ describe("Stage 2.7 PR-R1: Relayer Transaction Persistence & Recovery Foundation
       reason: "Reopen after 422 mismatch",
     });
     expect(reopened.status).toBe("READY");
+  });
+
+  it("PR-R4D: applies 0005 migration cleanly on populated 0004 schema and preserves existing attempts", async () => {
+    const migrationsDir = path.resolve(process.cwd(), "src/database/migrations");
+    const sql0 = fs.readFileSync(path.join(migrationsDir, "0000_initial.sql"), "utf8");
+    const sql1 = fs.readFileSync(path.join(migrationsDir, "0001_audit_checkpoints.sql"), "utf8");
+    const sql2 = fs.readFileSync(path.join(migrationsDir, "0002_relayer_persistence.sql"), "utf8");
+    const sql3 = fs.readFileSync(
+      path.join(migrationsDir, "0003_relayer_recovery_and_leases.sql"),
+      "utf8",
+    );
+    const sql4 = fs.readFileSync(
+      path.join(migrationsDir, "0004_relayer_worker_leases.sql"),
+      "utf8",
+    );
+    const sql5 = fs.readFileSync(
+      path.join(migrationsDir, "0005_relayer_retry_scheduling_and_metrics.sql"),
+      "utf8",
+    );
+
+    const client = await conn.pool.connect();
+    const schemaName = `pr_r4d_mig_${crypto.randomUUID().replace(/-/g, "")}`;
+    try {
+      await client.query(`CREATE SCHEMA "${schemaName}"`);
+      await client.query(`SET search_path TO "${schemaName}"`);
+      await client.query(sql0);
+      await client.query(sql1);
+      await client.query(sql2);
+      await client.query(sql3);
+      await client.query(sql4);
+
+      const accountId = crypto.randomUUID();
+      const requestId = crypto.randomUUID();
+      const attemptId = crypto.randomUUID();
+      await client.query(
+        `INSERT INTO smart_accounts (id, contract_id, network_passphrase, label, auth_digest_scheme)
+         VALUES ($1, $2, $3, $4, 'preimage-v1')`,
+        [accountId, SAMPLE_ACCOUNT_C, Networks.TESTNET, "Pre-0005 Account"],
+      );
+      await client.query(
+        `INSERT INTO signing_requests
+          (id, smart_account_id, title, status, required_threshold, min_expiration_ledger, host_function_xdr, invocation_summary, frozen_context_json, frozen_context_hash)
+         VALUES ($1, $2, 'Pre-0005 Request', 'SUBMITTED', 1, 100500, 'AAAA', '{}'::jsonb, '{}'::jsonb, $3)`,
+        [requestId, accountId, "c".repeat(64)],
+      );
+      await client.query(
+        `INSERT INTO transaction_attempts
+          (id, signing_request_id, submission_channel, status, relayer_transaction_id, idempotency_key)
+         VALUES ($1, $2, 'RELAYER', 'SUBMITTED', 'oz-pre-0005', 'idem-pre-0005')`,
+        [attemptId, requestId],
+      );
+
+      await client.query(sql5);
+
+      const upgraded = await client.query(
+        `SELECT next_retry_at, retry_count FROM transaction_attempts WHERE id = $1`,
+        [attemptId],
+      );
+      expect(upgraded.rows[0].next_retry_at).toBeNull();
+      expect(upgraded.rows[0].retry_count).toBe(0);
+
+      const metricsTbl = await client.query(
+        `SELECT table_name FROM information_schema.tables WHERE table_schema = $1 AND table_name = 'relayer_metrics_counters'`,
+        [schemaName],
+      );
+      expect(metricsTbl.rows).toHaveLength(1);
+    } finally {
+      await client.query(`SET search_path TO public`).catch(() => {});
+      await client.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).catch(() => {});
+      client.release();
+    }
+  });
+
+  it("PR-R4D: persists initial & worker Retry-After schedules across restarts, isolates rate-limited attempts, and enforces lease fencing on retry scheduling", async () => {
+    await conn.db.delete(relayerMetricsCounters);
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://relayer.example.test/v1/transactions",
+    });
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+    });
+
+    // 1. Initial 429 persists next_retry_at & retry_count = 1; worker skips while next_retry_at > NOW(), while unrelated request reconciles
+    const { signingRequestId: rateLimitedReq, sessionId: rateLimitedSess } =
+      await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("Rate limited (HTTP 429)", {
+        isAmbiguous: true,
+        httpStatus: 429,
+        retryAfterMs: 30_000,
+      });
+    };
+    await expect(
+      service.submitTransaction(rateLimitedReq, {
+        channel: "RELAYER",
+        sessionId: rateLimitedSess,
+      }),
+    ).rejects.toBeInstanceOf(RelayerSubmissionError);
+
+    const [afterInit429] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, rateLimitedReq));
+    expect(afterInit429?.status).toBe("TIMEOUT");
+    expect(afterInit429?.retryCount).toBe(1);
+    expect(afterInit429?.nextRetryAt).toBeInstanceOf(Date);
+    expect(afterInit429!.nextRetryAt!.getTime()).toBeGreaterThan(Date.now() + 15_000);
+
+    // Seed a second unrelated READY request and submit it cleanly
+    const account2 = await service.registerSmartAccount({
+      contractId: StrKey.encodeContract(Buffer.alloc(32, 2)),
+      label: "Unrelated Vault",
+    });
+    const kp2 = Keypair.random();
+    const pubHex2 = Buffer.from(kp2.rawPublicKey()).toString("hex");
+    const req2 = await service.createSigningRequest({
+      smartAccountId: account2.id,
+      title: "Unrelated Request",
+      requiredThreshold: 1,
+      contextRuleIds: [0],
+      simulatedTransactionXdr: buildSimulatedTxXdr(account2.contractId, 100_500),
+      allowWalletMutation: false,
+      allowShortExpirationForTest: false,
+      participants: [
+        {
+          signerType: "ED25519_EXTERNAL",
+          verifierAddress: ED25519_VERIFIER_C,
+          publicKeyHex: pubHex2,
+        },
+      ],
+    });
+    const sigHex2 = Buffer.from(
+      kp2.sign(Buffer.from(req2.entries[0]!.authDigestHex, "hex")),
+    ).toString("hex");
+    await service.submitSignature(req2.id, {
+      signerType: "ED25519_EXTERNAL",
+      authorizationEntryId: req2.entries[0]!.id,
+      sessionId: req2.sessions[0]!.id,
+      expectedFrozenContextHash: req2.frozenContextHash,
+      verifierAddress: ED25519_VERIFIER_C,
+      publicKeyHex: pubHex2,
+      signatureHex: sigHex2,
+    });
+    relayerClient.submitSponsored = async () => ({
+      relayerTransactionId: "oz-unrelated-ok",
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
+    });
+    await service.submitTransaction(req2.id, {
+      channel: "RELAYER",
+      sessionId: req2.sessions[0]!.id,
+    });
+
+    // Worker tick: skips rateLimitedReq (next_retry_at in future), reconciles req2 to EXECUTED
+    let rateLimitedRecoveryCalls = 0;
+    relayerClient.submitSponsored = async () => {
+      rateLimitedRecoveryCalls += 1;
+      throw new Error("Should not call submitSponsored before next_retry_at");
+    };
+    relayerClient.getTransactionStatus = async () => ({
+      status: "CONFIRMED",
+      rawStatus: "confirmed",
+      txHash: "1".repeat(64),
+      ledgerNumber: 100_480,
+    });
+    const tickIsolated = await runWorkerTick({ db: conn.db, rpcClient, relayerClient });
+    expect(rateLimitedRecoveryCalls).toBe(0);
+    expect(tickIsolated.reconciledExecutedRequestIds).toContain(req2.id);
+
+    // Advance next_retry_at into the past -> worker recovers & schedules another retry on worker 429, then succeeds on next eligible window
+    await conn.db
+      .update(transactionAttempts)
+      .set({ nextRetryAt: sql`NOW() - interval '1 second'` })
+      .where(eq(transactionAttempts.id, afterInit429!.id));
+
+    relayerClient.submitSponsored = async () => {
+      rateLimitedRecoveryCalls += 1;
+      if (rateLimitedRecoveryCalls === 1) {
+        throw new RelayerSubmissionError("Worker 429", {
+          isAmbiguous: true,
+          httpStatus: 429,
+          retryAfterMs: 20_000,
+        });
+      }
+      return {
+        relayerTransactionId: "oz-after-backoff-1",
+        txHash: "2".repeat(64),
+        rawStatus: "confirmed",
+        status: "CONFIRMED",
+      };
+    };
+
+    await runWorkerTick({ db: conn.db, rpcClient, relayerClient, workerId: "w-backoff-1" });
+    expect(rateLimitedRecoveryCalls).toBe(1);
+    const [afterWorker429] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.id, afterInit429!.id));
+    expect(afterWorker429?.retryCount).toBe(2);
+    expect(afterWorker429?.leaseToken).toBeNull();
+    expect(afterWorker429!.nextRetryAt!.getTime()).toBeGreaterThan(Date.now() + 10_000);
+
+    // Simulated restart: new worker connection still skips before next_retry_at, then succeeds once elapsed
+    const restartedConn = createDatabase(cfg.databaseUrl);
+    try {
+      await runWorkerTick({
+        db: restartedConn.db,
+        rpcClient,
+        relayerClient,
+        workerId: "w-restarted",
+      });
+      expect(rateLimitedRecoveryCalls).toBe(1);
+
+      await restartedConn.db
+        .update(transactionAttempts)
+        .set({ nextRetryAt: sql`NOW() - interval '1 second'` })
+        .where(eq(transactionAttempts.id, afterInit429!.id));
+
+      const finalTick = await runWorkerTick({
+        db: restartedConn.db,
+        rpcClient,
+        relayerClient,
+        workerId: "w-restarted",
+      });
+      expect(rateLimitedRecoveryCalls).toBe(2);
+      expect(finalTick.reconciledExecutedRequestIds).toContain(rateLimitedReq);
+    } finally {
+      await restartedConn.pool.end();
+    }
+
+    // 2. Stale worker cannot schedule retry or release newer worker's lease
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: reqFence, sessionId: sessFence } =
+      await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => ({
+      relayerTransactionId: "oz-fence-retry",
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
+    });
+    await service.submitTransaction(reqFence, { channel: "RELAYER", sessionId: sessFence });
+
+    let releaseStalePoll!: () => void;
+    const stalePollGate = new Promise<void>((resolve) => {
+      releaseStalePoll = resolve;
+    });
+    let stalePollEnteredResolve!: () => void;
+    const stalePollEntered = new Promise<void>((resolve) => {
+      stalePollEnteredResolve = resolve;
+    });
+    relayerClient.getTransactionStatus = async () => {
+      stalePollEnteredResolve();
+      await stalePollGate;
+      throw new RelayerSubmissionError("Late 429", {
+        isAmbiguous: true,
+        httpStatus: 429,
+        retryAfterMs: 15_000,
+      });
+    };
+
+    const staleTickPromise = runWorkerTick({
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+      workerId: "w-stale-retry",
+    });
+    await stalePollEntered;
+
+    const newerLeaseToken = crypto.randomUUID();
+    await conn.db
+      .update(transactionAttempts)
+      .set({
+        leaseOwner: "w-newer-owner",
+        leaseToken: newerLeaseToken,
+        leaseExpiresAt: sql`NOW() + interval '30 seconds'`,
+      })
+      .where(eq(transactionAttempts.signingRequestId, reqFence));
+
+    releaseStalePoll();
+    await staleTickPromise;
+
+    const [fenceCheck] = await conn.db
+      .select()
+      .from(transactionAttempts)
+      .where(eq(transactionAttempts.signingRequestId, reqFence));
+    expect(fenceCheck?.leaseOwner).toBe("w-newer-owner");
+    expect(fenceCheck?.leaseToken).toBe(newerLeaseToken);
+    expect(fenceCheck?.retryCount).toBe(0);
+    expect(fenceCheck?.nextRetryAt).toBeNull();
+
+    // 3. Cross-process metrics persisted & Prometheus output contains no high-cardinality labels
+    const metricsSnap = await getRelayerOperationalMetrics(conn.db);
+    expect(metricsSnap.counters.relayer_rate_limited_total).toBeGreaterThanOrEqual(2);
+    expect(metricsSnap.counters.relayer_retry_scheduled_total).toBeGreaterThanOrEqual(2);
+    expect(metricsSnap.counters.relayer_reconciliation_success_total).toBeGreaterThanOrEqual(2);
+    const promText = formatPrometheusMetrics(metricsSnap);
+    expect(promText).toContain("relayer_rate_limited_total");
+    expect(promText).not.toContain(rateLimitedReq);
+    expect(promText).not.toContain("{");
+
+    // Metrics DB failure must not throw or invalidate business logic
+    const brokenDb = {
+      insert: () => {
+        throw new Error("Simulated metrics DB failure");
+      },
+    } as unknown as DatabaseConnection["db"];
+    await expect(
+      incrementRelayerMetrics(brokenDb, { relayer_submission_accepted_total: 1 }),
+    ).resolves.toBeUndefined();
+  });
+
+  it("PR-R4D: increments relayer_duplicate_conflict_total for clean & unresolved 409 and passes logger to CoSigningService", async () => {
+    const rpcClient = createMockRpcClient();
+    const relayerClient = new OpenZeppelinRelayerClient({
+      url: "https://channels.example.test",
+      apiKey: "test-key",
+    });
+
+    const warnings: Array<{ obj: unknown; msg?: string }> = [];
+    const testLogger = {
+      warn(obj: unknown, msg?: string) {
+        warnings.push({ obj, msg });
+      },
+    };
+    const service = new CoSigningService({
+      config: cfg,
+      db: conn.db,
+      rpcClient,
+      relayerClient,
+      logger: testLogger,
+    });
+
+    const beforeMetrics = await getRelayerOperationalMetrics(conn.db);
+
+    // 1. Clean 409 recovery -> accepted + duplicateConflict, NOT ambiguous
+    const { signingRequestId: cleanReqId, sessionId: cleanSessionId } =
+      await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => ({
+      relayerTransactionId: "oz-clean-409-id",
+      txHash: null,
+      rawStatus: "pending",
+      status: "PENDING",
+      duplicateConflict: true,
+    });
+    const cleanRes = await service.submitTransaction(cleanReqId, {
+      channel: "RELAYER",
+      sessionId: cleanSessionId,
+    });
+    expect(cleanRes.status).toBe("SUBMITTED");
+    expect(cleanRes.relayerTransactionId).toBe("oz-clean-409-id");
+
+    const afterCleanMetrics = await getRelayerOperationalMetrics(conn.db);
+    expect(afterCleanMetrics.counters.relayer_submission_accepted_total).toBe(
+      beforeMetrics.counters.relayer_submission_accepted_total + 1,
+    );
+    expect(afterCleanMetrics.counters.relayer_duplicate_conflict_total).toBe(
+      beforeMetrics.counters.relayer_duplicate_conflict_total + 1,
+    );
+    expect(afterCleanMetrics.counters.relayer_submission_ambiguous_total).toBe(
+      beforeMetrics.counters.relayer_submission_ambiguous_total,
+    );
+
+    // 2. Unresolved 409 conflict -> ambiguous + duplicateConflict
+    await conn.db.delete(smartAccounts);
+    const { signingRequestId: unresolvedReqId, sessionId: unresolvedSessionId } =
+      await seedReadySigningRequest(service);
+    relayerClient.submitSponsored = async () => {
+      throw new RelayerSubmissionError("HTTP 409 conflict without id", {
+        isAmbiguous: true,
+        httpStatus: 409,
+      });
+    };
+    await expect(
+      service.submitTransaction(unresolvedReqId, {
+        channel: "RELAYER",
+        sessionId: unresolvedSessionId,
+      }),
+    ).rejects.toThrow(RelayerSubmissionError);
+
+    const afterUnresolvedMetrics = await getRelayerOperationalMetrics(conn.db);
+    expect(afterUnresolvedMetrics.counters.relayer_submission_ambiguous_total).toBe(
+      afterCleanMetrics.counters.relayer_submission_ambiguous_total + 1,
+    );
+    expect(afterUnresolvedMetrics.counters.relayer_duplicate_conflict_total).toBe(
+      afterCleanMetrics.counters.relayer_duplicate_conflict_total + 1,
+    );
+
+    // 3. Logger records warning when metrics DB fails without throwing
+    const brokenDb = {
+      insert: () => {
+        throw new Error("Simulated metrics DB error");
+      },
+    } as unknown as DatabaseConnection["db"];
+    await incrementRelayerMetrics(brokenDb, { relayer_duplicate_conflict_total: 1 }, testLogger);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.msg).toContain("Failed to persist cross-process relayer metric");
   });
 });

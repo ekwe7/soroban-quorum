@@ -1,10 +1,19 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   mapRelayerStatus,
+  MAX_RETRY_AFTER_MS,
   OpenZeppelinRelayerClient,
+  parseRetryAfterMs,
   RelayerSubmissionError,
 } from "../../src/integrations/openzeppelin/index.js";
 import { ValidationError } from "../../src/shared/errors.js";
+import {
+  computeBackoffDelayMs,
+  computeEffectiveRetryDelayMs,
+  INITIAL_RETRY_DELAY_MS,
+  MAX_RETRY_DELAY_MS,
+  RETRY_BUDGET_WARN_THRESHOLD,
+} from "../../src/workers/retry-schedule.js";
 
 describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () => {
   const originalFetch = globalThis.fetch;
@@ -222,6 +231,7 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
         txHash: "f".repeat(64),
         rawStatus: "sent",
         status: "PROCESSING",
+        duplicateConflict: true,
       });
 
       // 409 without record throws ambiguous RelayerSubmissionError
@@ -457,6 +467,58 @@ describe("OpenZeppelinRelayerClient API contract & status mapping (PR-R2)", () =
 
       globalThis.fetch = (async () => new Response("{bad-json", { status: 200 })) as typeof fetch;
       await expect(client.getTransactionStatus("id-bad-json")).rejects.toThrow("malformed JSON");
+    });
+  });
+
+  describe("PR-R4D: Retry-After parsing, clamping, and bounded backoff with equal jitter", () => {
+    it("parses delta-seconds, HTTP-date, past dates, invalid values, and clamps at 300_000 ms", () => {
+      expect(parseRetryAfterMs(null)).toBeUndefined();
+      expect(parseRetryAfterMs("")).toBeUndefined();
+      expect(parseRetryAfterMs("not-a-date")).toBeUndefined();
+      expect(parseRetryAfterMs("-5")).toBeUndefined();
+      expect(parseRetryAfterMs("0")).toBe(0);
+      expect(parseRetryAfterMs("12")).toBe(12_000);
+      expect(parseRetryAfterMs("999999999")).toBe(MAX_RETRY_AFTER_MS);
+
+      const pastDate = new Date(Date.now() - 30_000).toUTCString();
+      expect(parseRetryAfterMs(pastDate)).toBe(0);
+
+      const futureDate = new Date(Date.now() + 25_000).toUTCString();
+      const parsedFuture = parseRetryAfterMs(futureDate)!;
+      expect(parsedFuture).toBeGreaterThanOrEqual(20_000);
+      expect(parsedFuture).toBeLessThanOrEqual(26_000);
+
+      const farFutureDate = new Date(Date.now() + 3_600_000).toUTCString();
+      expect(parseRetryAfterMs(farFutureDate)).toBe(MAX_RETRY_AFTER_MS);
+    });
+
+    it("computes bounded exponential backoff with equal jitter in [base/2, base] and handles invalid retryCount", () => {
+      expect(computeBackoffDelayMs(0, () => 0)).toBe(INITIAL_RETRY_DELAY_MS / 2);
+      expect(computeBackoffDelayMs(0, () => 1)).toBe(INITIAL_RETRY_DELAY_MS);
+      expect(computeBackoffDelayMs(1, () => 0)).toBe(5_000);
+      expect(computeBackoffDelayMs(1, () => 1)).toBe(10_000);
+      expect(computeBackoffDelayMs(2, () => 1)).toBe(20_000);
+      expect(computeBackoffDelayMs(4, () => 1)).toBe(MAX_RETRY_DELAY_MS);
+      expect(computeBackoffDelayMs(99, () => 0)).toBe(MAX_RETRY_DELAY_MS / 2);
+      expect(computeBackoffDelayMs(-5, () => 1)).toBe(INITIAL_RETRY_DELAY_MS);
+      expect(computeBackoffDelayMs(Number.NaN, () => 1)).toBe(INITIAL_RETRY_DELAY_MS);
+
+      const withRetryAfter = computeEffectiveRetryDelayMs({
+        retryCount: 0,
+        retryAfterMs: 45_000,
+        randomFn: () => 0.5,
+      });
+      expect(withRetryAfter.delayMs).toBe(45_000);
+      expect(withRetryAfter.usedRetryAfter).toBe(true);
+      expect(withRetryAfter.capReached).toBe(false);
+
+      const capped = computeEffectiveRetryDelayMs({
+        retryCount: RETRY_BUDGET_WARN_THRESHOLD,
+        retryAfterMs: 900_000,
+        randomFn: () => 1,
+      });
+      expect(capped.delayMs).toBe(MAX_RETRY_AFTER_MS);
+      expect(capped.capReached).toBe(true);
     });
   });
 });
