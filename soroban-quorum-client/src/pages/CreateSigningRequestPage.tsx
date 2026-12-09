@@ -466,7 +466,8 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
 
       if (caughtError.status === 409) {
         const rawConflictId = caughtError.details?.["signingRequestId"];
-        const conflictRequestId = typeof rawConflictId === "string" ? rawConflictId : null;
+        const conflictRequestId =
+          typeof rawConflictId === "string" && isValidUuid(rawConflictId) ? rawConflictId : null;
         setDuplicateRequestId(conflictRequestId);
         setInlineErrorMessage(
           "A signing request with this exact authorization context already exists.",
@@ -1031,8 +1032,11 @@ export function CreateSigningRequestPage({ client }: CreateSigningRequestPagePro
               </strong>
               <p className="create-request-error-text">{inlineErrorMessage}</p>
               {inlineErrorCode === "CONFLICT" && duplicateRequestId && (
-                <Link to="/requests" className="btn btn-secondary create-request-error-action">
-                  View Existing Requests
+                <Link
+                  to={`/requests/${duplicateRequestId}`}
+                  className="btn btn-secondary create-request-error-action"
+                >
+                  View Existing Request
                 </Link>
               )}
               {inlineErrorCode === "CONFLICT" && !duplicateRequestId && (

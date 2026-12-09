@@ -7,7 +7,7 @@ import { XdrViewer } from "../components/domain/XdrViewer";
 import { useNodeStatus } from "../context/NodeStatusContext";
 import { useOperatorAuth } from "../context/OperatorAuthContext";
 import { useAsyncAction } from "../hooks/useAsyncAction";
-import { createApiClient } from "../services/api";
+import { createApiClient, fetchAllSigningRequests } from "../services/api";
 import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
   AuthDigestScheme,
@@ -82,6 +82,7 @@ export function SmartAccountDetailPage({ client }: SmartAccountDetailPageProps) 
   const [updateSuccessMessage, setUpdateSuccessMessage] = useState<string | null>(null);
   const [updateValidationError, setUpdateValidationError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
+  const activeLoadSequenceRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -90,68 +91,88 @@ export function SmartAccountDetailPage({ client }: SmartAccountDetailPageProps) 
     };
   }, []);
 
-  const loadAccountDetail = useCallback(async () => {
-    if (!isAccountIdValidUuid) {
-      return;
-    }
-
-    if (isMountedRef.current) {
-      setIsLoading(true);
-      setIsNotFound(false);
-      setFetchErrorMessage(null);
-    }
-
-    try {
-      const [loadedAccount, requestsResponse] = await Promise.all([
-        resolvedClient.getSmartAccount(accountId),
-        resolvedClient.listSigningRequests(),
-      ]);
-
-      if (!isMountedRef.current) {
+  const loadAccountDetail = useCallback(
+    async (isCancelledCheck?: () => boolean) => {
+      if (!isAccountIdValidUuid) {
         return;
       }
 
-      const allRequests = Array.isArray(requestsResponse?.requests)
-        ? requestsResponse.requests
-        : [];
-      const matchingRequests = allRequests
-        .filter((signingRequest) => signingRequest.smartAccountId === accountId)
-        .sort(
-          (firstRequest, secondRequest) =>
-            firstRequest.minExpirationLedger - secondRequest.minExpirationLedger,
-        );
+      const loadSequence = ++activeLoadSequenceRef.current;
 
-      setSmartAccount(loadedAccount);
-      setLiveWasmInspection(loadedAccount.wasmInspection ?? null);
-      setLabelInput(loadedAccount.label);
-      setSchemeSelection(loadedAccount.schemeOverride ? loadedAccount.authDigestScheme : "auto");
-      setAssociatedRequests(matchingRequests);
-    } catch (caughtError) {
-      if (!isMountedRef.current) {
-        return;
-      }
-
-      const normalizedError = normalizeApiError(caughtError);
-      if (
-        normalizedError.status === 404 ||
-        normalizedError.code === "NOT_FOUND" ||
-        (caughtError instanceof ApiClientError && caughtError.status === 404)
-      ) {
-        setIsNotFound(true);
-        setSmartAccount(null);
-        return;
-      }
-
-      setFetchErrorMessage(normalizedError.userMessage);
-    } finally {
       if (isMountedRef.current) {
-        setIsLoading(false);
+        setIsLoading(true);
+        setIsNotFound(false);
+        setFetchErrorMessage(null);
       }
-    }
-  }, [accountId, isAccountIdValidUuid, resolvedClient]);
+
+      try {
+        const [loadedAccount, allAccountRequests] = await Promise.all([
+          resolvedClient.getSmartAccount(accountId),
+          fetchAllSigningRequests((query) => resolvedClient.listSigningRequests(query), {
+            smartAccountId: accountId,
+          }),
+        ]);
+
+        if (
+          !isMountedRef.current ||
+          isCancelledCheck?.() ||
+          loadSequence !== activeLoadSequenceRef.current
+        ) {
+          return;
+        }
+
+        const matchingRequests = allAccountRequests
+          .filter((signingRequest) => signingRequest.smartAccountId === accountId)
+          .sort(
+            (firstRequest, secondRequest) =>
+              firstRequest.minExpirationLedger - secondRequest.minExpirationLedger,
+          );
+
+        setSmartAccount(loadedAccount);
+        setLiveWasmInspection(loadedAccount.wasmInspection ?? null);
+        setLabelInput(loadedAccount.label);
+        setSchemeSelection(loadedAccount.schemeOverride ? loadedAccount.authDigestScheme : "auto");
+        setAssociatedRequests(matchingRequests);
+      } catch (caughtError) {
+        if (
+          !isMountedRef.current ||
+          isCancelledCheck?.() ||
+          loadSequence !== activeLoadSequenceRef.current
+        ) {
+          return;
+        }
+
+        const normalizedError = normalizeApiError(caughtError);
+        if (
+          normalizedError.status === 404 ||
+          normalizedError.code === "NOT_FOUND" ||
+          (caughtError instanceof ApiClientError && caughtError.status === 404)
+        ) {
+          setIsNotFound(true);
+          setSmartAccount(null);
+          return;
+        }
+
+        setFetchErrorMessage(normalizedError.userMessage);
+      } finally {
+        if (
+          isMountedRef.current &&
+          !isCancelledCheck?.() &&
+          loadSequence === activeLoadSequenceRef.current
+        ) {
+          setIsLoading(false);
+        }
+      }
+    },
+    [accountId, isAccountIdValidUuid, resolvedClient],
+  );
 
   useEffect(() => {
-    void loadAccountDetail();
+    let isCancelled = false;
+    void loadAccountDetail(() => isCancelled);
+    return () => {
+      isCancelled = true;
+    };
   }, [loadAccountDetail]);
 
   const {

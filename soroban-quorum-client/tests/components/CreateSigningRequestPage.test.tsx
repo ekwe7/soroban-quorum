@@ -749,7 +749,7 @@ describe("CreateSigningRequestPage 401 auth recovery", () => {
 // ── Tests: 409 duplicate context message ──────────────────────────────────────
 
 describe("CreateSigningRequestPage 409 duplicate context error", () => {
-  it("shows inline conflict error with a link to view existing requests", async () => {
+  it("shows inline conflict error and links directly to /requests/:duplicateRequestId when valid UUID is provided", async () => {
     const user = userEvent.setup();
     const mockClient = buildDefaultClient({
       createSigningRequest: vi.fn().mockRejectedValue(
@@ -769,9 +769,53 @@ describe("CreateSigningRequestPage 409 duplicate context error", () => {
     await screen.findByText(
       /A signing request with this exact authorization context already exists/i,
     );
-    const viewLink = screen.getByRole("link", { name: /View Existing Requests/i });
+    const viewLink = screen.getByRole("link", { name: "View Existing Request" });
     expect(viewLink).toBeInTheDocument();
-    expect(viewLink).toHaveAttribute("href", "/requests");
+    expect(viewLink).toHaveAttribute("href", `/requests/${VALID_REQUEST_UUID}`);
+  });
+
+  it("falls back safely to /requests when 409 duplicateRequestId is missing or malformed", async () => {
+    const user = userEvent.setup();
+    const createSigningRequestMock = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 409,
+          code: "CONFLICT",
+          message: "A signing request with this exact authorization context already exists.",
+        }),
+      )
+      .mockRejectedValueOnce(
+        new ApiClientError({
+          status: 409,
+          code: "CONFLICT",
+          message: "A signing request with this exact authorization context already exists.",
+          details: { signingRequestId: "../invalid-route" },
+        }),
+      );
+
+    renderCreateRequestPage({
+      client: buildDefaultClient({ createSigningRequest: createSigningRequestMock }),
+    });
+    await fillRequiredFields(user);
+    await user.click(screen.getByRole("button", { name: /Create Signing Request/i }));
+
+    await screen.findByText(
+      /A signing request with this exact authorization context already exists/i,
+    );
+    expect(screen.getByRole("link", { name: "View Existing Requests" })).toHaveAttribute(
+      "href",
+      "/requests",
+    );
+
+    await user.click(screen.getByRole("button", { name: /Create Signing Request/i }));
+    await waitFor(() => {
+      expect(createSigningRequestMock).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByRole("link", { name: "View Existing Requests" })).toHaveAttribute(
+      "href",
+      "/requests",
+    );
   });
 });
 

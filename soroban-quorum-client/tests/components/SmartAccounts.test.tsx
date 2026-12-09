@@ -593,4 +593,64 @@ describe("SmartAccountDetailPage", () => {
     });
     expect(await screen.findByText("SmartAccount settings updated.")).toBeInTheDocument();
   });
+
+  it("filters associated requests by smartAccountId across multiple pages and ignores stale responses", async () => {
+    const pageOneRequests = Array.from({ length: 100 }, (_, index) =>
+      buildSigningRequest({
+        id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+        smartAccountId: ACCOUNT_UUID_ONE,
+        title: `Account Request ${index + 1}`,
+        minExpirationLedger: 2000 + index,
+      }),
+    );
+    const pageTwoRequests = [
+      buildSigningRequest({
+        id: "550e8400-e29b-41d4-a716-000000000999",
+        smartAccountId: ACCOUNT_UUID_ONE,
+        title: "Account Page-2 Request",
+        minExpirationLedger: 1100,
+      }),
+    ];
+
+    const listSigningRequests = vi
+      .fn()
+      .mockResolvedValueOnce({
+        requests: pageOneRequests,
+        total: 101,
+        limit: 100,
+        offset: 0,
+      })
+      .mockResolvedValueOnce({
+        requests: pageTwoRequests,
+        total: 101,
+        limit: 100,
+        offset: 100,
+      });
+
+    renderAccountsRoute({
+      initialPath: `/accounts/${ACCOUNT_UUID_ONE}`,
+      detailClient: {
+        getSmartAccount: vi.fn().mockResolvedValue(
+          buildSmartAccount({
+            id: ACCOUNT_UUID_ONE,
+            label: "Treasury Multisig",
+          }),
+        ),
+        listSigningRequests,
+      },
+    });
+
+    expect(await screen.findByText("Account Page-2 Request")).toBeInTheDocument();
+    expect(screen.getByText("Requests targeting this SmartAccount (101).")).toBeInTheDocument();
+    expect(listSigningRequests).toHaveBeenNthCalledWith(1, {
+      smartAccountId: ACCOUNT_UUID_ONE,
+      limit: 100,
+      offset: 0,
+    });
+    expect(listSigningRequests).toHaveBeenNthCalledWith(2, {
+      smartAccountId: ACCOUNT_UUID_ONE,
+      limit: 100,
+      offset: 100,
+    });
+  });
 });
