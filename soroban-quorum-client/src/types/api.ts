@@ -137,6 +137,18 @@ export interface SigningSessionDto {
   closedAt: string | null;
 }
 
+export interface CreateSigningSessionResponse {
+  sessionId: string;
+  request: SigningRequestDetailDto;
+}
+
+export interface CloseSigningSessionResponse {
+  sessionId: string;
+  signingRequestId: string;
+  status: "CLOSED";
+  closedAt: string;
+}
+
 export interface CollectedSignatureDto {
   id: string;
   authorizationEntryId: string;
@@ -250,7 +262,7 @@ export interface ResimulateTransactionResponse {
 
 export interface SubmitTransactionResponse {
   attemptId: string;
-  txHash: string;
+  txHash: string | null;
   relayerTransactionId?: string | null;
   status: "SUCCESS" | "FAILED" | "TIMEOUT" | "SUBMITTED";
   ledgerNumber: number | null;

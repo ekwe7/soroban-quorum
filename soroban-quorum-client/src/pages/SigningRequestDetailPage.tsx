@@ -18,13 +18,14 @@ import { createApiClient } from "../services/api";
 import { ApiClientError, normalizeApiError } from "../services/apiErrors";
 import type {
   AssembleAuthorizationResponse,
+  CloseSigningSessionResponse,
   CreateSigningSessionPayload,
+  CreateSigningSessionResponse,
   ParticipantInputPayload,
   ReasonActionPayload,
   SigningParticipantDto,
   SigningRequestDetailDto,
   SigningRequestStatus,
-  SigningSessionDto,
   SigningSessionStatus,
 } from "../types/api";
 import { formatTimestamp, truncateMiddle } from "../utils/formatting";
@@ -36,12 +37,12 @@ export interface SigningRequestDetailClient {
   createSigningSession: (
     signingRequestId: string,
     body?: CreateSigningSessionPayload,
-  ) => Promise<SigningSessionDto>;
+  ) => Promise<CreateSigningSessionResponse>;
   closeSigningSession: (
     signingRequestId: string,
     sessionId: string,
     body?: ReasonActionPayload,
-  ) => Promise<SigningSessionDto>;
+  ) => Promise<CloseSigningSessionResponse>;
   cancelSigningRequest: (
     signingRequestId: string,
     body?: ReasonActionPayload,
@@ -233,7 +234,7 @@ export function SigningRequestDetailPage({ client }: SigningRequestDetailPagePro
       setActionErrorMessage(null);
       try {
         const createdSession = await resolvedClient.createSigningSession(requestId, {});
-        navigate(`/requests/${requestId}/sessions/${createdSession.id}`);
+        navigate(`/requests/${requestId}/sessions/${createdSession.sessionId}`);
       } catch (caughtError) {
         await handleLifecycleActionError(caughtError);
       }

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -376,5 +376,220 @@ describe("RequestExecutePage", () => {
       expect(screen.getByRole("button", { name: /Re-Simulate Outer Transaction/i })).toBeDisabled();
       expect(screen.getByRole("button", { name: /Submit Transaction/i })).toBeDisabled();
     });
+  });
+
+  it("handles RELAYER txHash: null and TIMEOUT without treating either as confirmed", async () => {
+    const user = userEvent.setup();
+    const submitMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        attemptId: "attempt-submitted-1",
+        txHash: null,
+        relayerTransactionId: "relayer-tx-998877",
+        status: "SUBMITTED",
+        ledgerNumber: null,
+      })
+      .mockResolvedValueOnce({
+        attemptId: "attempt-timeout-2",
+        txHash: "b".repeat(64),
+        status: "TIMEOUT",
+        ledgerNumber: null,
+      });
+
+    const mockClient = buildDefaultClient({
+      getPublicConfig: vi.fn().mockResolvedValue({
+        networkPassphrase: "Test SDF Network ; September 2015",
+        sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+        webauthnRpId: "localhost",
+        authExpirationMinBufferLedgers: 120,
+        relayerConfigured: true,
+        authRequired: false,
+      }),
+      submitTransaction: submitMock,
+    });
+
+    renderExecutePage({ client: mockClient });
+
+    await user.click(await screen.findByRole("radio", { name: /OpenZeppelin Relayer/i }));
+    await user.click(screen.getByRole("button", { name: /Submit Transaction/i }));
+    await user.click(await screen.findByRole("button", { name: /Broadcast Transaction/i }));
+
+    expect(
+      await screen.findByText("Submitted — Awaiting On-Chain Confirmation"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Relayer accepted the submission/i)).toBeInTheDocument();
+    expect(screen.getByText("Pending relayer broadcast")).toBeInTheDocument();
+    expect(screen.getByText("Relayer Transaction ID")).toBeInTheDocument();
+    expect(screen.queryByText("Transaction Confirmed On-Chain")).not.toBeInTheDocument();
+
+    // Second submission returns TIMEOUT
+    await user.click(screen.getByRole("button", { name: /Submit Transaction/i }));
+    await user.click(await screen.findByRole("button", { name: /Broadcast Transaction/i }));
+
+    expect(
+      await screen.findByText("Submission Timed Out — Awaiting Confirmation"),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Confirmation is still unresolved/i)).toBeInTheDocument();
+    expect(screen.queryByText("Transaction Confirmed On-Chain")).not.toBeInTheDocument();
+  });
+
+  it("reconciles stale SUBMITTED banner to Transaction Confirmed On-Chain when polling transitions to EXECUTED", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const getSigningRequestMock = vi
+        .fn()
+        .mockResolvedValueOnce(buildSigningRequestDetail({ status: "READY" }))
+        .mockResolvedValueOnce(
+          buildSigningRequestDetail({
+            status: "SUBMITTED",
+            attempts: [
+              {
+                id: "attempt-poll-1",
+                signingRequestId: VALID_REQUEST_UUID,
+                sessionId: VALID_SESSION_UUID,
+                submissionChannel: "RELAYER",
+                feePayerAddress: VALID_FEE_PAYER_G,
+                assembledTxXdr: null,
+                txHash: null,
+                status: "SUBMITTED",
+                ledgerNumber: null,
+                errorMessage: null,
+                createdAt: "2026-12-01T00:05:00.000Z",
+                updatedAt: "2026-12-01T00:05:00.000Z",
+              },
+            ],
+          }),
+        )
+        .mockResolvedValueOnce(
+          buildSigningRequestDetail({
+            status: "EXECUTED",
+            attempts: [
+              {
+                id: "attempt-poll-1",
+                signingRequestId: VALID_REQUEST_UUID,
+                sessionId: VALID_SESSION_UUID,
+                submissionChannel: "RELAYER",
+                feePayerAddress: VALID_FEE_PAYER_G,
+                assembledTxXdr: null,
+                txHash: "c".repeat(64),
+                status: "SUCCESS",
+                ledgerNumber: 4512,
+                errorMessage: null,
+                createdAt: "2026-12-01T00:05:00.000Z",
+                updatedAt: "2026-12-01T00:05:30.000Z",
+              },
+            ],
+          }),
+        );
+
+      const mockClient = buildDefaultClient({
+        getSigningRequest: getSigningRequestMock,
+        getPublicConfig: vi.fn().mockResolvedValue({
+          networkPassphrase: "Test SDF Network ; September 2015",
+          sorobanRpcUrl: "https://soroban-testnet.stellar.org",
+          webauthnRpId: "localhost",
+          authExpirationMinBufferLedgers: 120,
+          relayerConfigured: true,
+          authRequired: false,
+        }),
+        submitTransaction: vi.fn().mockResolvedValue({
+          attemptId: "attempt-poll-1",
+          txHash: null,
+          relayerTransactionId: "relayer-tx-poll-1",
+          status: "SUBMITTED",
+          ledgerNumber: null,
+        }),
+      });
+
+      renderExecutePage({ client: mockClient });
+
+      await user.click(await screen.findByRole("radio", { name: /OpenZeppelin Relayer/i }));
+      await user.click(screen.getByRole("button", { name: /Submit Transaction/i }));
+      await user.click(await screen.findByRole("button", { name: /Broadcast Transaction/i }));
+
+      expect(
+        await screen.findByText("Submitted — Awaiting On-Chain Confirmation"),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_100);
+      });
+
+      expect(await screen.findByText("Transaction Confirmed On-Chain")).toBeInTheDocument();
+      expect(screen.getByText(/Finalized at ledger #4512/i)).toBeInTheDocument();
+      expect(
+        screen.queryByText("Submitted — Awaiting On-Chain Confirmation"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reconciles stale SUBMITTED banner to Transaction Failed On-Chain when polling transitions to FAILED", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const getSigningRequestMock = vi
+        .fn()
+        .mockResolvedValueOnce(buildSigningRequestDetail({ status: "READY" }))
+        .mockResolvedValueOnce(buildSigningRequestDetail({ status: "SUBMITTED" }))
+        .mockResolvedValueOnce(
+          buildSigningRequestDetail({
+            status: "FAILED",
+            attempts: [
+              {
+                id: "attempt-poll-2",
+                signingRequestId: VALID_REQUEST_UUID,
+                sessionId: VALID_SESSION_UUID,
+                submissionChannel: "RPC",
+                feePayerAddress: VALID_FEE_PAYER_G,
+                assembledTxXdr: null,
+                txHash: "d".repeat(64),
+                status: "FAILED",
+                ledgerNumber: null,
+                errorMessage: "tx_failed on ledger",
+                createdAt: "2026-12-01T00:05:00.000Z",
+                updatedAt: "2026-12-01T00:05:30.000Z",
+              },
+            ],
+          }),
+        );
+
+      const mockClient = buildDefaultClient({
+        getSigningRequest: getSigningRequestMock,
+        submitTransaction: vi.fn().mockResolvedValue({
+          attemptId: "attempt-poll-2",
+          txHash: "d".repeat(64),
+          status: "SUBMITTED",
+          ledgerNumber: null,
+        }),
+      });
+
+      renderExecutePage({ client: mockClient });
+
+      await user.type(
+        await screen.findByLabelText(/Signed Transaction XDR \(Base64\)/i),
+        "AAAAAg==",
+      );
+      await user.click(screen.getByRole("button", { name: /Submit Transaction/i }));
+      await user.click(await screen.findByRole("button", { name: /Broadcast Transaction/i }));
+
+      expect(
+        await screen.findByText("Submitted — Awaiting On-Chain Confirmation"),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_100);
+      });
+
+      expect(await screen.findByText("Transaction Failed On-Chain")).toBeInTheDocument();
+      expect(screen.getAllByText(/tx_failed on ledger/i).length).toBeGreaterThanOrEqual(1);
+      expect(
+        screen.queryByText("Submitted — Awaiting On-Chain Confirmation"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

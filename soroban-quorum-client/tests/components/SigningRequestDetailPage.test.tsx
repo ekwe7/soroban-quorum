@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperatorAuthModal } from "../../src/components/modals/OperatorAuthModal";
 import { NodeStatusProvider, type NodeStatusClient } from "../../src/context/NodeStatusContext";
@@ -96,17 +96,26 @@ function buildSigningRequestDetail(
   };
 }
 
+function SessionRouteProbe() {
+  const { sessionId } = useParams<{ sessionId: string }>();
+  return <span data-testid="signing-session-page">Session Workspace: {sessionId}</span>;
+}
+
 function buildDefaultClient(
   overrides: Partial<SigningRequestDetailClient> = {},
 ): SigningRequestDetailClient {
   return {
     getSigningRequest: vi.fn().mockResolvedValue(buildSigningRequestDetail()),
-    createSigningSession: vi.fn().mockResolvedValue(buildSigningSession()),
-    closeSigningSession: vi
-      .fn()
-      .mockResolvedValue(
-        buildSigningSession({ status: "CLOSED", closedAt: "2026-12-02T10:10:00.000Z" }),
-      ),
+    createSigningSession: vi.fn().mockResolvedValue({
+      sessionId: VALID_SESSION_UUID,
+      request: buildSigningRequestDetail(),
+    }),
+    closeSigningSession: vi.fn().mockResolvedValue({
+      sessionId: VALID_SESSION_UUID,
+      signingRequestId: VALID_REQUEST_UUID,
+      status: "CLOSED",
+      closedAt: "2026-12-02T10:10:00.000Z",
+    }),
     cancelSigningRequest: vi
       .fn()
       .mockResolvedValue(buildSigningRequestDetail({ status: "CANCELLED" })),
@@ -156,7 +165,7 @@ function renderDetailPage({
               <Route path="/requests/new" element={<ClonedDraftProbe />} />
               <Route
                 path="/requests/:requestId/sessions/:sessionId"
-                element={<span data-testid="signing-session-page">Session Workspace</span>}
+                element={<SessionRouteProbe />}
               />
               <Route
                 path="/requests/:requestId/execute"
@@ -252,7 +261,9 @@ describe("SigningRequestDetailPage", () => {
       expect(mockClient.createSigningSession).toHaveBeenCalledWith(VALID_REQUEST_UUID, {});
     });
 
-    await screen.findByTestId("signing-session-page");
+    const sessionProbe = await screen.findByTestId("signing-session-page");
+    expect(sessionProbe).toHaveTextContent(`Session Workspace: ${VALID_SESSION_UUID}`);
+    expect(sessionProbe).not.toHaveTextContent("undefined");
   });
 
   it("revokes an ACTIVE session via ConfirmModal and closeSigningSession", async () => {

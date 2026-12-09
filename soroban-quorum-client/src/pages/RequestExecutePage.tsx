@@ -154,6 +154,62 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
     }
   }, [selectedSessionId, signingRequest]);
 
+  // Reconcile local submission feedback against background polling updates so stale
+  // "Awaiting On-Chain Confirmation" banners are replaced once EXECUTED or FAILED arrives.
+  const reconciledSubmitResult = useMemo<SubmitTransactionResponse | null>(() => {
+    if (!submitResult) {
+      return null;
+    }
+
+    const matchingAttempt = signingRequest?.attempts.find(
+      (attemptItem) => attemptItem.id === submitResult.attemptId,
+    );
+
+    if (matchingAttempt) {
+      const attemptStatus = matchingAttempt.status;
+      if (
+        attemptStatus === "SUCCESS" ||
+        attemptStatus === "FAILED" ||
+        attemptStatus === "TIMEOUT" ||
+        attemptStatus === "SUBMITTED"
+      ) {
+        return {
+          attemptId: matchingAttempt.id,
+          txHash: matchingAttempt.txHash ?? submitResult.txHash,
+          relayerTransactionId: submitResult.relayerTransactionId,
+          status: attemptStatus,
+          ledgerNumber: matchingAttempt.ledgerNumber ?? submitResult.ledgerNumber,
+          errorMessage: matchingAttempt.errorMessage ?? submitResult.errorMessage,
+        };
+      }
+    }
+
+    if (signingRequest?.status === "EXECUTED" && submitResult.status !== "SUCCESS") {
+      return {
+        ...submitResult,
+        status: "SUCCESS",
+      };
+    }
+
+    if (signingRequest?.status === "FAILED" && submitResult.status !== "FAILED") {
+      return {
+        ...submitResult,
+        status: "FAILED",
+      };
+    }
+
+    if (
+      (signingRequest?.status === "EXPIRED" ||
+        signingRequest?.status === "CANCELLED" ||
+        signingRequest?.status === "INVALIDATED") &&
+      (submitResult.status === "SUBMITTED" || submitResult.status === "TIMEOUT")
+    ) {
+      return null;
+    }
+
+    return submitResult;
+  }, [signingRequest, submitResult]);
+
   // ── Shared pipeline error handler ───────────────────────────────────────
 
   const handlePipelineError = useCallback(
@@ -779,33 +835,39 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
             </div>
           </form>
 
-          {submitResult && (
+          {reconciledSubmitResult && (
             <div className="execute-result-block" role="status">
               <div
                 className={`banner ${
-                  submitResult.status === "SUCCESS"
+                  reconciledSubmitResult.status === "SUCCESS"
                     ? "banner--ready"
-                    : submitResult.status === "FAILED"
+                    : reconciledSubmitResult.status === "FAILED"
                       ? "banner--danger"
                       : "banner--warn"
                 }`}
               >
                 <div>
                   <strong>
-                    {submitResult.status === "SUCCESS"
+                    {reconciledSubmitResult.status === "SUCCESS"
                       ? "Transaction Confirmed On-Chain"
-                      : submitResult.status === "FAILED"
+                      : reconciledSubmitResult.status === "FAILED"
                         ? "Transaction Failed On-Chain"
-                        : "Submitted — Awaiting On-Chain Confirmation"}
+                        : reconciledSubmitResult.status === "TIMEOUT"
+                          ? "Submission Timed Out — Awaiting Confirmation"
+                          : "Submitted — Awaiting On-Chain Confirmation"}
                   </strong>
                   <p className="text-meta execute-result-note">
-                    {submitResult.status === "SUCCESS"
-                      ? `Finalized at ledger #${submitResult.ledgerNumber ?? "unknown"}.`
-                      : submitResult.status === "FAILED"
-                        ? (submitResult.errorMessage ?? "On-chain execution failed.")
-                        : submitResult.relayerTransactionId
-                          ? "Relayer accepted the submission. Finality is pending until ledger confirmation."
-                          : "Broadcast sent to Soroban RPC. Finality is pending until ledger confirmation."}
+                    {reconciledSubmitResult.status === "SUCCESS"
+                      ? reconciledSubmitResult.ledgerNumber !== null
+                        ? `Finalized at ledger #${reconciledSubmitResult.ledgerNumber}.`
+                        : "On-chain execution confirmed."
+                      : reconciledSubmitResult.status === "FAILED"
+                        ? (reconciledSubmitResult.errorMessage ?? "On-chain execution failed.")
+                        : reconciledSubmitResult.status === "TIMEOUT"
+                          ? "Submission did not finalize within the polling window. Confirmation is still unresolved — check transaction status before retrying."
+                          : reconciledSubmitResult.relayerTransactionId
+                            ? "Relayer accepted the submission. Finality is pending until ledger confirmation."
+                            : "Broadcast sent to Soroban RPC. Finality is pending until ledger confirmation."}
                   </p>
                 </div>
               </div>
@@ -814,25 +876,38 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
                 <div className="execute-meta-item">
                   <dt className="text-meta">Attempt ID</dt>
                   <dd>
-                    <CopyableIdentifier value={submitResult.attemptId} kind="hash" truncate />
+                    <CopyableIdentifier
+                      value={reconciledSubmitResult.attemptId}
+                      kind="hash"
+                      truncate
+                    />
                   </dd>
                 </div>
                 <div className="execute-meta-item">
                   <dt className="text-meta">Transaction Hash</dt>
                   <dd>
-                    {submitResult.txHash ? (
-                      <CopyableIdentifier value={submitResult.txHash} kind="tx" truncate />
+                    {reconciledSubmitResult.txHash ? (
+                      <CopyableIdentifier
+                        value={reconciledSubmitResult.txHash}
+                        kind="tx"
+                        truncate
+                      />
                     ) : (
-                      <span className="text-meta">Pending relayer broadcast</span>
+                      <span className="text-meta">
+                        {reconciledSubmitResult.status === "SUCCESS" ||
+                        reconciledSubmitResult.status === "FAILED"
+                          ? "Unavailable"
+                          : "Pending relayer broadcast"}
+                      </span>
                     )}
                   </dd>
                 </div>
-                {submitResult.relayerTransactionId && (
+                {reconciledSubmitResult.relayerTransactionId && (
                   <div className="execute-meta-item">
                     <dt className="text-meta">Relayer Transaction ID</dt>
                     <dd>
                       <CopyableIdentifier
-                        value={submitResult.relayerTransactionId}
+                        value={reconciledSubmitResult.relayerTransactionId}
                         kind="hash"
                         truncate
                       />
@@ -841,13 +916,13 @@ export function RequestExecutePage({ client }: RequestExecutePageProps) {
                 )}
                 <div className="execute-meta-item">
                   <dt className="text-meta">Broadcast Status</dt>
-                  <dd className="text-mono-code">{submitResult.status}</dd>
+                  <dd className="text-mono-code">{reconciledSubmitResult.status}</dd>
                 </div>
                 <div className="execute-meta-item">
                   <dt className="text-meta">Ledger</dt>
                   <dd className="text-mono-code">
-                    {submitResult.ledgerNumber !== null
-                      ? `#${submitResult.ledgerNumber}`
+                    {reconciledSubmitResult.ledgerNumber !== null
+                      ? `#${reconciledSubmitResult.ledgerNumber}`
                       : "Pending confirmation"}
                   </dd>
                 </div>
@@ -1042,6 +1117,10 @@ const EXECUTE_PAGE_STYLES = `
   text-align: left;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--border-default);
+}
+
+.execute-result-note {
+  margin: var(--space-1) 0 0;
 }
 
 .execute-recovery-card {
