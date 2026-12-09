@@ -39,6 +39,8 @@ const ROUTE_CASES: readonly RouteExpectation[] = [
     expectedHeading: "Invalid Signing Request ID",
     expectedParamValue: "req-456",
   },
+  { initialPath: "/audit", expectedHeading: "Global Audit Log" },
+  { initialPath: "/metrics", expectedHeading: "Operational Metrics" },
   { initialPath: "/settings", expectedHeading: "Settings & Network" },
   { initialPath: "/error", expectedHeading: "Application Error" },
   { initialPath: "/nonexistent", expectedHeading: "Page Not Found" },
@@ -59,6 +61,59 @@ describe("App route resolution", () => {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
+      }
+      if (requestUrl.includes("/v1/audit")) {
+        return new Response(
+          JSON.stringify({
+            chainIntegrity: { valid: true },
+            chainValid: true,
+            total: 0,
+            limit: 25,
+            offset: 0,
+            events: [],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (requestUrl.includes("/v1/metrics")) {
+        return new Response(
+          JSON.stringify({
+            timestamp: "2026-12-09T18:30:00.000Z",
+            counters: {
+              relayer_submission_accepted_total: 0,
+              relayer_submission_ambiguous_total: 0,
+              relayer_submission_rejected_total: 0,
+              relayer_submission_recovered_total: 0,
+              relayer_duplicate_conflict_total: 0,
+              relayer_rate_limited_total: 0,
+              relayer_retry_scheduled_total: 0,
+              relayer_retry_delayed_total: 0,
+              relayer_retry_cap_reached_total: 0,
+              relayer_idempotency_gone_total: 0,
+              relayer_reconciliation_success_total: 0,
+              relayer_reconciliation_failure_total: 0,
+              relayer_worker_lease_acquired_total: 0,
+              relayer_worker_claim_conflict_total: 0,
+              relayer_worker_lease_expired_takeover_total: 0,
+              relayer_worker_tick_error_total: 0,
+            },
+            gauges: {
+              relayer_attempts_submitted_gauge: 0,
+              relayer_attempts_timeout_gauge: 0,
+              relayer_attempts_active_lease_gauge: 0,
+              relayer_attempts_expired_lease_gauge: 0,
+              relayer_attempts_scheduled_backoff_gauge: 0,
+              relayer_attempts_idempotency_gone_gauge: 0,
+            },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
       }
       if (requestUrl.includes("/v1/config")) {
         return new Response(
@@ -110,4 +165,19 @@ describe("App route resolution", () => {
       });
     },
   );
+
+  it("hides Metrics navigation from unauthenticated users", async () => {
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <App />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByRole("link", { name: "Audit Log" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Metrics" })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByText("Ready • Ledger #123456")).toBeInTheDocument();
+    });
+  });
 });

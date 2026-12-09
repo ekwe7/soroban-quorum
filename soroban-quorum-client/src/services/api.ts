@@ -19,6 +19,7 @@ import type {
   ReadyResponse,
   ReasonActionPayload,
   RegisterSmartAccountPayload,
+  RelayerOperationalMetricsDto,
   ResimulatePayload,
   ResimulateTransactionResponse,
   SigningRequestDetailDto,
@@ -261,6 +262,8 @@ export function createApiClient(config: ApiClientConfig = {}) {
     getReady: () => executeRequest<ReadyResponse>("/ready"),
 
     getPublicConfig: () => executeRequest<PublicRuntimeConfigDto>("/v1/config"),
+
+    getOperationalMetrics: () => executeRequest<RelayerOperationalMetricsDto>("/v1/metrics"),
 
     listSmartAccounts: async (query: ListSmartAccountsQuery = {}) => {
       assertValidPagination(query.limit, query.offset);

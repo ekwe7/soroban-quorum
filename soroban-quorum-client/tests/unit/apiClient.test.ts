@@ -660,4 +660,68 @@ describe("OperatorAuthContext", () => {
     const emptyPage = vi.fn().mockResolvedValueOnce({ requests: [], total: 0 });
     await expect(fetchAllSigningRequests(emptyPage)).resolves.toEqual([]);
   });
+
+  it("fetches GET /v1/metrics with operator Bearer auth and JSON Accept header", async () => {
+    const snapshot = {
+      timestamp: "2026-12-09T18:30:00.000Z",
+      counters: {
+        relayer_submission_accepted_total: 10,
+        relayer_submission_ambiguous_total: 1,
+        relayer_submission_rejected_total: 0,
+        relayer_submission_recovered_total: 1,
+        relayer_duplicate_conflict_total: 0,
+        relayer_rate_limited_total: 0,
+        relayer_retry_scheduled_total: 2,
+        relayer_retry_delayed_total: 1,
+        relayer_retry_cap_reached_total: 0,
+        relayer_idempotency_gone_total: 0,
+        relayer_reconciliation_success_total: 9,
+        relayer_reconciliation_failure_total: 0,
+        relayer_worker_lease_acquired_total: 12,
+        relayer_worker_claim_conflict_total: 0,
+        relayer_worker_lease_expired_takeover_total: 0,
+        relayer_worker_tick_error_total: 0,
+      },
+      gauges: {
+        relayer_attempts_submitted_gauge: 2,
+        relayer_attempts_timeout_gauge: 0,
+        relayer_attempts_active_lease_gauge: 1,
+        relayer_attempts_expired_lease_gauge: 0,
+        relayer_attempts_scheduled_backoff_gauge: 1,
+        relayer_attempts_idempotency_gone_gauge: 0,
+      },
+    };
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(createJsonResponse(snapshot))
+      .mockResolvedValueOnce(
+        createJsonResponse({ error: { code: "FORBIDDEN", message: "Forbidden" } }, 403),
+      );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      getCredentials: () => ({ token: "op-secret", actorLabel: "ops" }),
+      fetchImplementation: fetchMock,
+    });
+
+    const result = await client.getOperationalMetrics();
+    expect(result).toEqual(snapshot);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      "http://localhost:3001/v1/metrics",
+      expect.objectContaining({
+        method: "GET",
+        headers: expect.objectContaining({
+          Accept: "application/json",
+          Authorization: "Bearer op-secret",
+        }),
+      }),
+    );
+
+    await expect(client.getOperationalMetrics()).rejects.toMatchObject({
+      status: 403,
+      code: "FORBIDDEN",
+    });
+  });
 });
