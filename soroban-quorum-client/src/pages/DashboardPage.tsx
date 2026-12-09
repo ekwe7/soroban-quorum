@@ -4,7 +4,7 @@ import { CopyableIdentifier } from "../components/domain/CopyableIdentifier";
 import { CountdownLedgerChip } from "../components/domain/CountdownLedgerChip";
 import { StatusBadge } from "../components/domain/StatusBadge";
 import { useNodeStatus } from "../context/NodeStatusContext";
-import { apiClient, fetchAllSmartAccounts } from "../services/api";
+import { apiClient, fetchAllSigningRequests, fetchAllSmartAccounts } from "../services/api";
 import { normalizeApiError } from "../services/apiErrors";
 import type {
   ListSigningRequestsQuery,
@@ -78,6 +78,7 @@ export function DashboardPage({ client = apiClient }: DashboardPageProps) {
   const [fetchErrorMessage, setFetchErrorMessage] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
   const isMountedRef = useRef(true);
+  const activeLoadSequenceRef = useRef(0);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -88,36 +89,46 @@ export function DashboardPage({ client = apiClient }: DashboardPageProps) {
 
   const loadDashboardData = useCallback(
     async (isCancelledCheck?: () => boolean) => {
+      const loadSequence = ++activeLoadSequenceRef.current;
+
       if (isMountedRef.current) {
         setIsLoading(true);
         setFetchErrorMessage(null);
       }
 
       try {
-        const [loadedAccounts, requestsResponse] = await Promise.all([
+        const [loadedAccounts, loadedRequests] = await Promise.all([
           fetchAllSmartAccounts((query) => client.listSmartAccounts(query)),
-          client.listSigningRequests(),
+          fetchAllSigningRequests((query) => client.listSigningRequests(query)),
         ]);
 
-        if (!isMountedRef.current || isCancelledCheck?.()) {
+        if (
+          !isMountedRef.current ||
+          isCancelledCheck?.() ||
+          loadSequence !== activeLoadSequenceRef.current
+        ) {
           return;
         }
-
-        const loadedRequests = Array.isArray(requestsResponse?.requests)
-          ? requestsResponse.requests
-          : [];
 
         setSmartAccounts(loadedAccounts);
         setSigningRequests(loadedRequests);
         setHasLoadedOnce(true);
       } catch (caughtError) {
-        if (!isMountedRef.current || isCancelledCheck?.()) {
+        if (
+          !isMountedRef.current ||
+          isCancelledCheck?.() ||
+          loadSequence !== activeLoadSequenceRef.current
+        ) {
           return;
         }
         const normalizedError = normalizeApiError(caughtError);
         setFetchErrorMessage(normalizedError.userMessage);
       } finally {
-        if (isMountedRef.current && !isCancelledCheck?.()) {
+        if (
+          isMountedRef.current &&
+          !isCancelledCheck?.() &&
+          loadSequence === activeLoadSequenceRef.current
+        ) {
           setIsLoading(false);
         }
       }

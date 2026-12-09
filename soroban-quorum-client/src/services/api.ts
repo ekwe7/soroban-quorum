@@ -22,6 +22,7 @@ import type {
   ResimulatePayload,
   ResimulateTransactionResponse,
   SigningRequestDetailDto,
+  SigningRequestSummaryDto,
   SmartAccountDetailDto,
   SmartAccountDto,
   SubmitSignaturePayload,
@@ -453,33 +454,64 @@ export function createApiClient(config: ApiClientConfig = {}) {
   };
 }
 
+async function collectAllPages<TItem>(
+  fetchPage: (offset: number, limit: number) => Promise<{ items: TItem[]; total: number }>,
+  pageLimit: number = MAX_PAGINATION_LIMIT,
+): Promise<TItem[]> {
+  assertValidPagination(pageLimit, 0, MAX_PAGINATION_LIMIT);
+  const collectedItems: TItem[] = [];
+  let currentOffset = 0;
+  let totalItems = Infinity;
+
+  while (collectedItems.length < totalItems) {
+    const pageResponse = await fetchPage(currentOffset, pageLimit);
+    const pageItems = Array.isArray(pageResponse?.items) ? pageResponse.items : [];
+    collectedItems.push(...pageItems);
+
+    totalItems =
+      typeof pageResponse?.total === "number" ? pageResponse.total : collectedItems.length;
+    if (pageItems.length < pageLimit || pageItems.length === 0) {
+      break;
+    }
+    currentOffset += pageItems.length;
+  }
+
+  return collectedItems;
+}
+
 export async function fetchAllSmartAccounts(
   fetchPage: (
     query?: ListSmartAccountsQuery,
   ) => Promise<{ accounts: SmartAccountDto[]; total: number }>,
   pageLimit: number = MAX_PAGINATION_LIMIT,
 ): Promise<SmartAccountDto[]> {
-  const collectedAccounts: SmartAccountDto[] = [];
-  let currentOffset = 0;
-  let totalAccounts = Infinity;
+  return collectAllPages<SmartAccountDto>(async (offset, limit) => {
+    const pageResponse = await fetchPage({ limit, offset });
+    return {
+      items: Array.isArray(pageResponse?.accounts) ? pageResponse.accounts : [],
+      total: typeof pageResponse?.total === "number" ? pageResponse.total : 0,
+    };
+  }, pageLimit);
+}
 
-  while (collectedAccounts.length < totalAccounts) {
+export async function fetchAllSigningRequests(
+  fetchPage: (
+    query?: ListSigningRequestsQuery,
+  ) => Promise<{ requests: SigningRequestSummaryDto[]; total: number }>,
+  baseQuery: Omit<ListSigningRequestsQuery, "limit" | "offset"> = {},
+  pageLimit: number = MAX_PAGINATION_LIMIT,
+): Promise<SigningRequestSummaryDto[]> {
+  return collectAllPages<SigningRequestSummaryDto>(async (offset, limit) => {
     const pageResponse = await fetchPage({
-      limit: pageLimit,
-      offset: currentOffset,
+      ...baseQuery,
+      limit,
+      offset,
     });
-    const pageAccounts = Array.isArray(pageResponse?.accounts) ? pageResponse.accounts : [];
-    collectedAccounts.push(...pageAccounts);
-
-    totalAccounts =
-      typeof pageResponse?.total === "number" ? pageResponse.total : collectedAccounts.length;
-    if (pageAccounts.length < pageLimit || pageAccounts.length === 0) {
-      break;
-    }
-    currentOffset += pageAccounts.length;
-  }
-
-  return collectedAccounts;
+    return {
+      items: Array.isArray(pageResponse?.requests) ? pageResponse.requests : [],
+      total: typeof pageResponse?.total === "number" ? pageResponse.total : 0,
+    };
+  }, pageLimit);
 }
 
 export const apiClient = createApiClient();

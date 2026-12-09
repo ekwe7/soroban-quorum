@@ -437,4 +437,73 @@ describe("DashboardPage", () => {
     const expiringSoonTerm = within(summaryList).getByText("Expiring Soon (< 120 Ledgers)");
     expect(expiringSoonTerm.closest("div")).toHaveTextContent("Expiring Soon (< 120 Ledgers)0");
   });
+
+  it("retrieves signing requests across multiple pages so KPIs and Action Required include page 2+", async () => {
+    const pageOneRequests = Array.from({ length: 100 }, (_, index) =>
+      buildSigningRequest({
+        id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+        title: `Executed Request ${index + 1}`,
+        status: "EXECUTED",
+        minExpirationLedger: 2000 + index,
+      }),
+    );
+    const pageTwoRequests = [
+      buildSigningRequest({
+        id: "550e8400-e29b-41d4-a716-000000000101",
+        title: "Urgent Page-2 Open Request",
+        status: "OPEN",
+        minExpirationLedger: 1050,
+      }),
+      buildSigningRequest({
+        id: "550e8400-e29b-41d4-a716-000000000102",
+        title: "Page-2 Ready Request",
+        status: "READY",
+        minExpirationLedger: 1500,
+      }),
+    ];
+
+    const listSigningRequestsMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        requests: pageOneRequests,
+        total: 102,
+        limit: 100,
+        offset: 0,
+      })
+      .mockResolvedValueOnce({
+        requests: pageTwoRequests,
+        total: 102,
+        limit: 100,
+        offset: 100,
+      });
+
+    renderDashboardWithProviders({
+      dashboardClient: {
+        listSmartAccounts: vi.fn().mockResolvedValue({
+          accounts: [buildSmartAccount()],
+          total: 1,
+          limit: 100,
+          offset: 0,
+        }),
+        listSigningRequests: listSigningRequestsMock,
+      },
+    });
+
+    expect(await screen.findByText("Urgent Page-2 Open Request")).toBeInTheDocument();
+    expect(screen.getByText("Page-2 Ready Request")).toBeInTheDocument();
+
+    expect(listSigningRequestsMock).toHaveBeenNthCalledWith(1, { limit: 100, offset: 0 });
+    expect(listSigningRequestsMock).toHaveBeenNthCalledWith(2, { limit: 100, offset: 100 });
+
+    const summaryList = screen.getByLabelText("Operational summary");
+    expect(within(summaryList).getByText("Needs Signatures").closest("div")).toHaveTextContent(
+      "Needs Signatures1",
+    );
+    expect(within(summaryList).getByText("Ready to Execute").closest("div")).toHaveTextContent(
+      "Ready to Execute1",
+    );
+    expect(
+      within(summaryList).getByText("Expiring Soon (< 120 Ledgers)").closest("div"),
+    ).toHaveTextContent("Expiring Soon (< 120 Ledgers)1");
+  });
 });

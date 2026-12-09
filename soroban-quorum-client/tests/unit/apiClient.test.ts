@@ -2,7 +2,11 @@ import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OperatorAuthProvider, useOperatorAuth } from "../../src/context/OperatorAuthContext";
-import { createApiClient, fetchAllSmartAccounts } from "../../src/services/api";
+import {
+  createApiClient,
+  fetchAllSigningRequests,
+  fetchAllSmartAccounts,
+} from "../../src/services/api";
 import { ApiClientError, normalizeApiError } from "../../src/services/apiErrors";
 
 const VALID_REQUEST_UUID = "550e8400-e29b-41d4-a716-446655440000";
@@ -608,5 +612,52 @@ describe("OperatorAuthContext", () => {
       status: "SUBMITTED",
       ledgerNumber: null,
     });
+  });
+
+  it("fetchAllSigningRequests paginates zero-based offsets across pages and forwards smartAccountId", async () => {
+    const pageOne = Array.from({ length: 100 }, (_, index) => ({
+      id: `550e8400-e29b-41d4-a716-${String(index).padStart(12, "0")}`,
+      smartAccountId: VALID_ACCOUNT_UUID,
+      smartAccountContractId: VALID_CONTRACT_ID,
+      title: `Request ${index + 1}`,
+      status: "OPEN" as const,
+      requiredThreshold: 2,
+      verifiedSignatureCount: 1,
+      minExpirationLedger: 1200 + index,
+      isWalletMutation: false,
+      frozenContextHash: VALID_HEX_64,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+    }));
+    const pageTwo = [
+      {
+        ...pageOne[0],
+        id: VALID_REQUEST_UUID,
+        title: "Request 101",
+      },
+    ];
+
+    const fetchPage = vi
+      .fn()
+      .mockResolvedValueOnce({ requests: pageOne, total: 101 })
+      .mockResolvedValueOnce({ requests: pageTwo, total: 101 });
+
+    const allRequests = await fetchAllSigningRequests(fetchPage, {
+      smartAccountId: VALID_ACCOUNT_UUID,
+    });
+    expect(allRequests).toHaveLength(101);
+    expect(fetchPage).toHaveBeenNthCalledWith(1, {
+      smartAccountId: VALID_ACCOUNT_UUID,
+      limit: 100,
+      offset: 0,
+    });
+    expect(fetchPage).toHaveBeenNthCalledWith(2, {
+      smartAccountId: VALID_ACCOUNT_UUID,
+      limit: 100,
+      offset: 100,
+    });
+
+    const emptyPage = vi.fn().mockResolvedValueOnce({ requests: [], total: 0 });
+    await expect(fetchAllSigningRequests(emptyPage)).resolves.toEqual([]);
   });
 });
