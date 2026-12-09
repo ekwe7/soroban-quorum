@@ -450,7 +450,7 @@ export function WebAuthnSigningPanel({
       <div className="webauthn-submit-row">
         <button
           type="button"
-          className="btn btn-primary touch-target"
+          className="btn btn-primary touch-target webauthn-submit-button"
           onClick={() => void executePasskeySign()}
           disabled={isSigningDisabled || isSigning || !webauthnAvailable}
           aria-busy={isSigning}
@@ -524,6 +524,27 @@ const WEBAUTHN_PANEL_STYLES = `
   background-color: var(--status-ready-bg);
   color: var(--status-ready-fg);
   border: 1px solid var(--status-ready-fg);
+}
+
+@media (max-width: 767px) {
+  .webauthn-panel {
+    padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+  }
+
+  .webauthn-submit-row {
+    position: sticky;
+    bottom: 0;
+    z-index: var(--z-sticky);
+    background-color: var(--bg-surface);
+    border-top: 1px solid var(--border-default);
+    padding: var(--space-3) 0 calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+    margin-top: var(--space-2);
+  }
+
+  .webauthn-submit-button {
+    width: 100%;
+    min-height: 48px;
+  }
 }
 
 @media (max-width: 639px) {
