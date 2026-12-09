@@ -299,4 +299,37 @@ describe("WebAuthnSigningPanel", () => {
     expect(credentialsGetMock).not.toHaveBeenCalled();
     expect(props.submitSignature).not.toHaveBeenCalled();
   });
+
+  it("renders a 48px mobile sticky Passkey bar with safe-area padding and prevents duplicate taps", async () => {
+    const user = userEvent.setup();
+    let resolveAssertion!: (value: Credential) => void;
+    const pendingAssertion = new Promise<Credential>((resolve) => {
+      resolveAssertion = resolve;
+    });
+    const credentialsGetMock = vi.fn().mockReturnValue(pendingAssertion);
+    mockCredentialsGet(credentialsGetMock);
+
+    renderPanel();
+
+    const styleElement = document.querySelector("style");
+    expect(styleElement?.textContent).toContain("@media (max-width: 767px)");
+    expect(styleElement?.textContent).toContain("position: sticky");
+    expect(styleElement?.textContent).toContain("min-height: 48px");
+    expect(styleElement?.textContent).toContain("env(safe-area-inset-bottom, 0px)");
+
+    const signButton = screen.getByRole("button", { name: /Sign with Passkey/i });
+    expect(signButton).toHaveClass("webauthn-submit-button");
+    expect(signButton.closest(".webauthn-submit-row")).not.toBeNull();
+
+    // Repeated clicks while in-flight must only trigger one navigator.credentials.get call
+    await user.click(signButton);
+    expect(signButton).toBeDisabled();
+    expect(signButton).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText("Waiting for Passkey…")).toBeInTheDocument();
+    await user.click(signButton);
+    expect(credentialsGetMock).toHaveBeenCalledTimes(1);
+
+    resolveAssertion(buildMockAssertionCredential());
+    expect(await screen.findByText(/Passkey signature verified/i)).toBeInTheDocument();
+  });
 });

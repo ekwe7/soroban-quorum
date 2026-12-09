@@ -84,6 +84,37 @@
   --z-modal: 50;
 }
 
+:root[data-theme="dark"] {
+  /* Dark Surface & Border Colors */
+  --bg-canvas: #0b1120;
+  --bg-surface: #111827;
+  --bg-subtle: #1e293b;
+  --border-default: #334155;
+  --border-strong: #475569;
+
+  /* Dark Text Colors */
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+
+  /* Dark Brand & Action Colors */
+  --brand-primary: #3b82f6;
+  --brand-hover: #2563eb;
+  --danger-primary: #ef4444;
+  --danger-hover: #dc2626;
+
+  /* Dark Semantic Status Pairs */
+  --status-ready-bg: #064e3b;
+  --status-ready-fg: #6ee7b7;
+  --status-open-bg: #1e3a8a;
+  --status-open-fg: #93c5fd;
+  --status-warn-bg: #78350f;
+  --status-warn-fg: #fcd34d;
+  --status-danger-bg: #7f1d1d;
+  --status-danger-fg: #fca5a5;
+  --status-muted-bg: #1e293b;
+  --status-muted-fg: #cbd5e1;
+}
+
 *,
 *::before,
 *::after {

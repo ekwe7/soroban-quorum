@@ -12,7 +12,7 @@
 
 Self-hosted, zero-custody multi-party authorization and governance coordination platform for **Stellar Soroban smart accounts** (`OpenZeppelin stellar-accounts`).
 
-> **Scope & Status:** Phase 1 Asynchronous Co-Signing Vertical Slice is implemented across `soroban-quorum-server/` (Fastify + PostgreSQL 16 + Drizzle ORM + Expiration/Reconciliation Worker) and `soroban-quorum-client/` (React 19 + Vite 8 + React Router), verified against Stellar Testnet (`Protocol 30`) and automated CI suites.
+> **Scope & Status:** Phase 1 Asynchronous Co-Signing Vertical Slice is implemented across `soroban-quorum-server/` (Fastify + PostgreSQL 16 + Drizzle ORM + Expiration/Reconciliation Worker) and `soroban-quorum-client/` (React 19 + Vite 8 + React Router), verified against Stellar Testnet (`Protocol 30`) and automated CI suites. **Phase 1.5** browser wallet extension adapters (Freighter / Varial SEP-43) and **Phase 2** Timelock Operations remain scheduled for upcoming milestones.
 
 ---
 
@@ -24,7 +24,7 @@ Self-hosted, zero-custody multi-party authorization and governance coordination 
 | **Frozen Context & Digest Schemes** | SHA-256 `frozen_context_hash` commitment over `(networkPassphrase, contractId, rootInvocationXdr, nonce, signatureExpirationLedger, contextRuleIds, authDigestScheme)`; auto-detects `preimage-v1` (`v0.8.0+`) and `legacy-concat` (`v0.7.3`) via live WASM inspection. | [Server CI](./.github/workflows/server-ci.yml) |
 | **Heterogeneous Co-Signing** | Supports **Ed25519 External**, **Delegated (`G...`) nested `__check_auth`**, and **WebAuthn (`secp256r1` P-256)** with `origin`, `rpIdHash`, UP/UV, and low-S verification. | [Co-Signing Flow](./docs/COSIGNING_FLOW.md) |
 | **Safe Outer Re-Simulation & Audit** | Re-verifies every stored signature from PostgreSQL before `resimulateAndAssemble`, prevents double-submission with claim locks, and records sequential SHA-256 hash-chained `audit_events`. | [API Specification](./docs/API_SPECIFICATION.md) |
-| **Operator Web Console** | Implements all `17` documented UI screens (`Dashboard`, `Smart Accounts`, `Create/Detail/Session/Execute/Audit`, `Settings`), mobile drawer & passkey UX, and error recovery flows. | [Client CI](./.github/workflows/client-ci.yml) |
+| **Operator Web Console** | Implements all `17` documented UI screens (`Dashboard`, `Smart Accounts`, `Create/Detail/Session/Execute/Audit`, `Settings`), Light/Dark theme toggle, mobile drawer & `48px` sticky Passkey CTA, and error recovery flows. | [Client CI](./.github/workflows/client-ci.yml) |
 
 ---
 
@@ -73,11 +73,11 @@ soroban-quorum/
 ├── soroban-quorum-client/       # React 19 + Vite 8 operator web console
 │   ├── src/
 │   │   ├── components/          # Layout shell, domain inspectors/signing panels, modals
-│   │   ├── context/             # NodeStatusContext & in-memory OperatorAuthContext
+│   │   ├── context/             # NodeStatusContext, OperatorAuthContext & ThemeContext
 │   │   ├── hooks/               # useAsyncAction, useSigningRequest, useCloneRequestDraft
 │   │   ├── pages/               # Dashboard, SmartAccounts, SigningRequests, Session, Execute, Audit, Settings
 │   │   ├── services/            # Typed REST API client & normalized error mapper
-│   │   ├── styles/              # Design system tokens
+│   │   ├── styles/              # Design system tokens (light & dark surface modes)
 │   │   ├── types/               # Backend DTO & domain TypeScript types
 │   │   ├── utils/               # Validation, formatting, ledger & signer fingerprint helpers
 │   │   ├── App.tsx              # Application router & providers

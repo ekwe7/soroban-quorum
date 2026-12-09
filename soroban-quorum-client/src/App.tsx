@@ -3,6 +3,7 @@ import { AppShell } from "./components/layout/AppShell";
 import { ErrorBoundary } from "./components/layout/ErrorBoundary";
 import { NodeStatusProvider } from "./context/NodeStatusContext";
 import { OperatorAuthProvider } from "./context/OperatorAuthContext";
+import { ThemeProvider } from "./context/ThemeContext";
 import { CloneRequestDraftProvider } from "./hooks/useCloneRequestDraft";
 import { AuditTrailPage } from "./pages/AuditTrailPage";
 import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
@@ -68,13 +69,15 @@ export function App() {
 
   const applicationTree = (
     <ErrorBoundary>
-      <OperatorAuthProvider>
-        <NodeStatusProvider>
-          <CloneRequestDraftProvider>
-            <AppRoutes />
-          </CloneRequestDraftProvider>
-        </NodeStatusProvider>
-      </OperatorAuthProvider>
+      <ThemeProvider>
+        <OperatorAuthProvider>
+          <NodeStatusProvider>
+            <CloneRequestDraftProvider>
+              <AppRoutes />
+            </CloneRequestDraftProvider>
+          </NodeStatusProvider>
+        </OperatorAuthProvider>
+      </ThemeProvider>
     </ErrorBoundary>
   );
 
