@@ -541,4 +541,72 @@ describe("OperatorAuthContext", () => {
     expect(fetchPage).toHaveBeenNthCalledWith(1, { limit: 100, offset: 0 });
     expect(fetchPage).toHaveBeenNthCalledWith(2, { limit: 100, offset: 100 });
   });
+
+  it("returns exact backend DTO shapes for createSigningSession, closeSigningSession, and RELAYER submitTransaction with null txHash", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            sessionId: VALID_SESSION_UUID,
+            request: {
+              id: VALID_REQUEST_UUID,
+              status: "OPEN",
+            },
+          },
+          201,
+        ),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse({
+          sessionId: VALID_SESSION_UUID,
+          signingRequestId: VALID_REQUEST_UUID,
+          status: "CLOSED",
+          closedAt: "2026-12-09T12:00:00.000Z",
+        }),
+      )
+      .mockResolvedValueOnce(
+        createJsonResponse(
+          {
+            attemptId: "attempt-relayer-1",
+            txHash: null,
+            relayerTransactionId: "relayer-tx-123",
+            status: "SUBMITTED",
+            ledgerNumber: null,
+          },
+          202,
+        ),
+      );
+
+    const client = createApiClient({
+      baseUrl: "http://localhost:3001",
+      fetchImplementation: fetchMock,
+    });
+
+    const created = await client.createSigningSession(VALID_REQUEST_UUID, {});
+    expect(created.sessionId).toBe(VALID_SESSION_UUID);
+    expect(created.request.id).toBe(VALID_REQUEST_UUID);
+
+    const closed = await client.closeSigningSession(VALID_REQUEST_UUID, VALID_SESSION_UUID, {
+      reason: "Done",
+    });
+    expect(closed).toEqual({
+      sessionId: VALID_SESSION_UUID,
+      signingRequestId: VALID_REQUEST_UUID,
+      status: "CLOSED",
+      closedAt: "2026-12-09T12:00:00.000Z",
+    });
+
+    const submitted = await client.submitTransaction(VALID_REQUEST_UUID, {
+      channel: "RELAYER",
+      sessionId: VALID_SESSION_UUID,
+    });
+    expect(submitted).toEqual({
+      attemptId: "attempt-relayer-1",
+      txHash: null,
+      relayerTransactionId: "relayer-tx-123",
+      status: "SUBMITTED",
+      ledgerNumber: null,
+    });
+  });
 });

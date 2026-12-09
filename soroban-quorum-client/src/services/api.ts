@@ -3,8 +3,10 @@ import type {
   AssembleAuthorizationResponse,
   AuditTrailQuery,
   AuditTrailResponse,
+  CloseSigningSessionResponse,
   CreateSigningRequestPayload,
   CreateSigningSessionPayload,
+  CreateSigningSessionResponse,
   GetSmartAccountQuery,
   GlobalAuditFeedQuery,
   GlobalAuditFeedResponse,
@@ -20,7 +22,6 @@ import type {
   ResimulatePayload,
   ResimulateTransactionResponse,
   SigningRequestDetailDto,
-  SigningSessionDto,
   SmartAccountDetailDto,
   SmartAccountDto,
   SubmitSignaturePayload,
@@ -325,7 +326,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
       body: CreateSigningSessionPayload = {},
     ) => {
       assertValidUuid(signingRequestId, "signingRequestId");
-      return executeRequest<SigningSessionDto>(
+      return executeRequest<CreateSigningSessionResponse>(
         `/v1/signing-requests/${signingRequestId}/sessions`,
         {
           method: "POST",
@@ -341,7 +342,7 @@ export function createApiClient(config: ApiClientConfig = {}) {
     ) => {
       assertValidUuid(signingRequestId, "signingRequestId");
       assertValidUuid(sessionId, "sessionId");
-      return executeRequest<SigningSessionDto>(
+      return executeRequest<CloseSigningSessionResponse>(
         `/v1/signing-requests/${signingRequestId}/sessions/${sessionId}/close`,
         {
           method: "POST",
