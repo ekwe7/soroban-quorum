@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
 import { useNodeStatus } from "../../context/NodeStatusContext";
+import { useOperatorAuth } from "../../context/OperatorAuthContext";
 import { OperatorAuthModal } from "../modals/OperatorAuthModal";
 import { LedgerStatusBar } from "./LedgerStatusBar";
 
@@ -14,6 +15,7 @@ const PRIMARY_NAVIGATION_ITEMS: readonly NavigationItem[] = [
   { path: "/", label: "Overview", end: true },
   { path: "/accounts", label: "Smart Accounts" },
   { path: "/requests", label: "Signing Requests" },
+  { path: "/audit", label: "Audit Log" },
   { path: "/settings", label: "Settings" },
 ];
 
@@ -21,6 +23,15 @@ export function AppShell() {
   const [isMobileNavigationOpen, setIsMobileNavigationOpen] = useState(false);
   const currentLocation = useLocation();
   const { isNodeDegraded, isChecking, errorMessage, refreshNodeStatus } = useNodeStatus();
+  const { isAuthenticated } = useOperatorAuth();
+
+  const navigationItems = isAuthenticated
+    ? [
+        ...PRIMARY_NAVIGATION_ITEMS.slice(0, 4),
+        { path: "/metrics", label: "Metrics" },
+        ...PRIMARY_NAVIGATION_ITEMS.slice(4),
+      ]
+    : PRIMARY_NAVIGATION_ITEMS;
 
   useEffect(() => {
     setIsMobileNavigationOpen(false);
@@ -69,7 +80,7 @@ export function AppShell() {
         </div>
 
         <nav className="left-rail-nav" aria-label="Primary">
-          {PRIMARY_NAVIGATION_ITEMS.map((navigationItem) => (
+          {navigationItems.map((navigationItem) => (
             <NavLink
               key={navigationItem.path}
               to={navigationItem.path}

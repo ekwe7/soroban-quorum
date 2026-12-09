@@ -7,6 +7,8 @@ import { CloneRequestDraftProvider } from "./hooks/useCloneRequestDraft";
 import { AuditTrailPage } from "./pages/AuditTrailPage";
 import { CreateSigningRequestPage } from "./pages/CreateSigningRequestPage";
 import { DashboardPage } from "./pages/DashboardPage";
+import { GlobalAuditPage } from "./pages/GlobalAuditPage";
+import { OperationalMetricsPage } from "./pages/OperationalMetricsPage";
 import { RequestExecutePage } from "./pages/RequestExecutePage";
 import { RoutePlaceholder } from "./pages/RoutePlaceholder";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -29,6 +31,8 @@ export function AppRoutes() {
         <Route path="/requests/:requestId/sessions/:sessionId" element={<SigningSessionPage />} />
         <Route path="/requests/:requestId/execute" element={<RequestExecutePage />} />
         <Route path="/requests/:requestId/audit" element={<AuditTrailPage />} />
+        <Route path="/audit" element={<GlobalAuditPage />} />
+        <Route path="/metrics" element={<OperationalMetricsPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route
           path="/error"

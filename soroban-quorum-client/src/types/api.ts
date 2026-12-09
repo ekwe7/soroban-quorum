@@ -404,3 +404,35 @@ export interface GlobalAuditFeedQuery {
   offset?: number;
   fullVerify?: boolean;
 }
+
+export type RelayerMetricName =
+  | "relayer_submission_accepted_total"
+  | "relayer_submission_ambiguous_total"
+  | "relayer_submission_rejected_total"
+  | "relayer_submission_recovered_total"
+  | "relayer_duplicate_conflict_total"
+  | "relayer_rate_limited_total"
+  | "relayer_retry_scheduled_total"
+  | "relayer_retry_delayed_total"
+  | "relayer_retry_cap_reached_total"
+  | "relayer_idempotency_gone_total"
+  | "relayer_reconciliation_success_total"
+  | "relayer_reconciliation_failure_total"
+  | "relayer_worker_lease_acquired_total"
+  | "relayer_worker_claim_conflict_total"
+  | "relayer_worker_lease_expired_takeover_total"
+  | "relayer_worker_tick_error_total";
+
+export type RelayerGaugeName =
+  | "relayer_attempts_submitted_gauge"
+  | "relayer_attempts_timeout_gauge"
+  | "relayer_attempts_active_lease_gauge"
+  | "relayer_attempts_expired_lease_gauge"
+  | "relayer_attempts_scheduled_backoff_gauge"
+  | "relayer_attempts_idempotency_gone_gauge";
+
+export interface RelayerOperationalMetricsDto {
+  timestamp: string;
+  counters: Record<RelayerMetricName, number>;
+  gauges: Record<RelayerGaugeName, number>;
+}
