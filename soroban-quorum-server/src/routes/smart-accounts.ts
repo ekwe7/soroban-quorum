@@ -33,7 +33,7 @@ export function createSmartAccountRoutes(
       },
     );
 
-    fastifyInstance.get("/v1/smart-accounts", async (request) => {
+    fastifyInstance.get("/v1/smart-accounts", { preHandler: operatorAuthHook }, async (request) => {
       const parsedQuery = listSmartAccountsQuerySchema.safeParse(request.query);
       if (!parsedQuery.success) {
         throw new ValidationError("Invalid smart accounts query parameters", {
@@ -43,18 +43,22 @@ export function createSmartAccountRoutes(
       return service.listSmartAccounts(parsedQuery.data);
     });
 
-    fastifyInstance.get<{ Params: { id: string } }>("/v1/smart-accounts/:id", async (request) => {
-      const smartAccountId = parseUuidRouteParam(request.params);
-      const parsedQuery = getSmartAccountQuerySchema.safeParse(request.query);
-      if (!parsedQuery.success) {
-        throw new ValidationError("Invalid smart account detail query parameters", {
-          issues: parsedQuery.error.issues,
+    fastifyInstance.get<{ Params: { id: string } }>(
+      "/v1/smart-accounts/:id",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const smartAccountId = parseUuidRouteParam(request.params);
+        const parsedQuery = getSmartAccountQuerySchema.safeParse(request.query);
+        if (!parsedQuery.success) {
+          throw new ValidationError("Invalid smart account detail query parameters", {
+            issues: parsedQuery.error.issues,
+          });
+        }
+        return service.getSmartAccount(smartAccountId, {
+          inspectWasm: parsedQuery.data.inspectWasm,
         });
-      }
-      return service.getSmartAccount(smartAccountId, {
-        inspectWasm: parsedQuery.data.inspectWasm,
-      });
-    });
+      },
+    );
 
     fastifyInstance.patch<{ Params: { id: string } }>(
       "/v1/smart-accounts/:id",

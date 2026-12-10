@@ -22,7 +22,8 @@ export default defineConfig({
       stderr: "pipe",
     },
     {
-      command: "VITE_API_BASE_URL=http://localhost:3101 pnpm exec vite --port 5174 --strictPort",
+      command:
+        "VITE_API_BASE_URL=http://localhost:3101 pnpm exec vite --port 5174 --strictPort --bypass-lock",
       url: "http://localhost:5174",
       reuseExistingServer: false,
       timeout: 30_000,

@@ -92,7 +92,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
   );
   await app.register(createSmartAccountRoutes(service, operatorAuthHook));
   await app.register(createSigningRequestRoutes(service, operatorAuthHook));
-  await app.register(createAuditRoutes(service));
+  await app.register(createAuditRoutes(service, operatorAuthHook));
 
   app.log.debug({ config: redactConfigForLogs(opts.config) }, "Soroban Quorum API initialized");
   return app;

@@ -348,6 +348,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const accountsPageOneResponse = await application.inject({
       method: "GET",
       url: "/v1/smart-accounts?limit=2&offset=0",
+      headers: operatorHeaders,
     });
     expect(accountsPageOneResponse.statusCode).toBe(200);
     const accountsPageOneBody = accountsPageOneResponse.json() as {
@@ -364,6 +365,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const accountsPageTwoResponse = await application.inject({
       method: "GET",
       url: "/v1/smart-accounts?limit=2&offset=2",
+      headers: operatorHeaders,
     });
     expect(accountsPageTwoResponse.statusCode).toBe(200);
     const accountsPageTwoBody = accountsPageTwoResponse.json() as {
@@ -384,6 +386,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const wildcardSearchResponse = await application.inject({
       method: "GET",
       url: `/v1/smart-accounts?search=${encodeURIComponent("100%_Alpha")}`,
+      headers: operatorHeaders,
     });
     expect(wildcardSearchResponse.statusCode).toBe(200);
     const wildcardSearchBody = wildcardSearchResponse.json() as {
@@ -491,6 +494,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const requestsPageOneResponse = await application.inject({
       method: "GET",
       url: "/v1/signing-requests?limit=2&offset=0",
+      headers: operatorHeaders,
     });
     expect(requestsPageOneResponse.statusCode).toBe(200);
     const requestsPageOneBody = requestsPageOneResponse.json() as {
@@ -507,6 +511,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const requestsPageTwoResponse = await application.inject({
       method: "GET",
       url: "/v1/signing-requests?limit=2&offset=2",
+      headers: operatorHeaders,
     });
     expect(requestsPageTwoResponse.statusCode).toBe(200);
     const requestsPageTwoBody = requestsPageTwoResponse.json() as {
@@ -525,6 +530,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const filteredOpenResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests?status=OPEN&smartAccountId=${primaryAccount.id}&search=Payroll&limit=1&offset=0`,
+      headers: operatorHeaders,
     });
     expect(filteredOpenResponse.statusCode).toBe(200);
     const filteredOpenBody = filteredOpenResponse.json() as {
@@ -542,6 +548,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const hashSearchResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests?search=${readyRequest.frozenContextHash.slice(0, 16)}`,
+      headers: operatorHeaders,
     });
     expect(hashSearchResponse.statusCode).toBe(200);
     const hashSearchBody = hashSearchResponse.json() as {
@@ -556,6 +563,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const emptyAccountFilterResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests?smartAccountId=${tertiaryAccount.id}`,
+      headers: operatorHeaders,
     });
     expect(emptyAccountFilterResponse.statusCode).toBe(200);
     expect(emptyAccountFilterResponse.json()).toMatchObject({
@@ -567,6 +575,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const auditPageOneResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests/${readyRequest.id}/audit?limit=1&offset=0`,
+      headers: operatorHeaders,
     });
     expect(auditPageOneResponse.statusCode).toBe(200);
     const auditPageOneBody = auditPageOneResponse.json() as {
@@ -588,6 +597,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const auditPageTwoResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests/${readyRequest.id}/audit?limit=1&offset=1`,
+      headers: operatorHeaders,
     });
     expect(auditPageTwoResponse.statusCode).toBe(200);
     const auditPageTwoBody = auditPageTwoResponse.json() as {
@@ -616,7 +626,11 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
       `/v1/signing-requests/${readyRequest.id}/audit?offset=-1`,
     ]) {
       assertErrorEnvelope(
-        await application.inject({ method: "GET", url: invalidQueryUrl }),
+        await application.inject({
+          method: "GET",
+          url: invalidQueryUrl,
+          headers: operatorHeaders,
+        }),
         400,
         "VALIDATION_ERROR",
       );
@@ -1459,6 +1473,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const createdAuditResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests/${createdRequest.id}/audit`,
+      headers: operatorHeaders,
     });
     expect(createdAuditResponse.statusCode).toBe(200);
     const createdAuditBody = createdAuditResponse.json() as {
@@ -1708,6 +1723,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
     const executedListResponse = await application.inject({
       method: "GET",
       url: `/v1/signing-requests?status=EXECUTED&smartAccountId=${smartAccount.id}&limit=10&offset=0`,
+      headers: operatorHeaders,
     });
     expect(executedListResponse.statusCode).toBe(200);
     expect(executedListResponse.json()).toMatchObject({
@@ -1719,6 +1735,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
       await application.inject({
         method: "GET",
         url: `/v1/signing-requests/${recoveredRequest.id}/audit?limit=3&offset=0`,
+        headers: operatorHeaders,
       })
     ).json() as {
       chainValid: boolean;
@@ -1729,6 +1746,7 @@ describe("Day 3 Backend Hardening & Recovery Integration Suite", () => {
       await application.inject({
         method: "GET",
         url: `/v1/signing-requests/${recoveredRequest.id}/audit?limit=10&offset=3`,
+        headers: operatorHeaders,
       })
     ).json() as {
       chainValid: boolean;

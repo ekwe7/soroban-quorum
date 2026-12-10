@@ -184,6 +184,7 @@ Browse the full documentation, specifications, diagrams, and UI/UX wireframes st
 - **Engineering, API & Database:** [Architecture](./docs/ARCHITECTURE.md) · [Technical Design](./docs/TECHNICAL_DESIGN.md) · [API Specification](./docs/API_SPECIFICATION.md) · [Database Design](./docs/DATABASE_DESIGN.md) · [Security Model](./docs/SECURITY_MODEL.md)
 - **UI/UX Design & Diagrams:** [Design Overview](./docs/design/UI_UX_OVERVIEW.md) · [Page Inventory](./docs/design/PAGE_INVENTORY.md) · [Wireframes](./docs/design/WIREFRAMES.md) · [Engineering Diagrams](./docs/diagrams/README.md)
 - **Testing, CI & Roadmap:** [Testing Strategy](./docs/TESTING_STRATEGY.md) · [Traceability Matrix](./docs/REQUIREMENTS_TRACEABILITY.md) · [CI & GitHub Actions](./docs/CI_AND_GITHUB_ACTIONS.md) · [Implementation Roadmap](./docs/IMPLEMENTATION_ROADMAP.md) · [Deployment Guide](./docs/DEPLOYMENT_GUIDE.md)
+- **MVP V1 Release Documentation:** [Verification Report](./docs/MVP_V1_VERIFICATION_REPORT.md) · [Security Review](./docs/MVP_V1_SECURITY_REVIEW.md) · [Release Readiness](./docs/MVP_V1_RELEASE_READINESS.md) · [Known Limitations](./docs/MVP_V1_KNOWN_LIMITATIONS.md)
 
 ---
 

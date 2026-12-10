@@ -41,15 +41,19 @@ export function createSigningRequestRoutes(
       },
     );
 
-    fastifyInstance.get("/v1/signing-requests", async (request) => {
-      const parsedQuery = listSigningRequestsQuerySchema.safeParse(request.query);
-      if (!parsedQuery.success) {
-        throw new ValidationError("Invalid signing requests query parameters", {
-          issues: parsedQuery.error.issues,
-        });
-      }
-      return service.listSigningRequests(parsedQuery.data);
-    });
+    fastifyInstance.get(
+      "/v1/signing-requests",
+      { preHandler: operatorAuthHook },
+      async (request) => {
+        const parsedQuery = listSigningRequestsQuerySchema.safeParse(request.query);
+        if (!parsedQuery.success) {
+          throw new ValidationError("Invalid signing requests query parameters", {
+            issues: parsedQuery.error.issues,
+          });
+        }
+        return service.listSigningRequests(parsedQuery.data);
+      },
+    );
 
     fastifyInstance.get<{ Params: { id: string } }>("/v1/signing-requests/:id", async (request) => {
       const signingRequestId = parseUuidRouteParam(request.params);
@@ -195,6 +199,7 @@ export function createSigningRequestRoutes(
 
     fastifyInstance.get<{ Params: { id: string } }>(
       "/v1/signing-requests/:id/audit",
+      { preHandler: operatorAuthHook },
       async (request) => {
         const signingRequestId = parseUuidRouteParam(request.params);
         const parsedQuery = getAuditTrailQuerySchema.safeParse(request.query);

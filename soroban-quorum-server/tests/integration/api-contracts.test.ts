@@ -455,6 +455,36 @@ describe("Negative API Contracts & Day 2 Regression Suite", () => {
       );
     }
 
+    const protectedReadRoutes: string[] = [
+      "/v1/smart-accounts",
+      `/v1/smart-accounts/${randomRequestId}`,
+      "/v1/signing-requests",
+      `/v1/signing-requests/${randomRequestId}/audit`,
+      "/v1/audit",
+      "/v1/metrics",
+    ];
+
+    for (const protectedReadUrl of protectedReadRoutes) {
+      expectDeterministicErrorEnvelope(
+        await authenticatedApplication.inject({
+          method: "GET",
+          url: protectedReadUrl,
+        }),
+        401,
+        "UNAUTHORIZED",
+      );
+
+      expectDeterministicErrorEnvelope(
+        await authenticatedApplication.inject({
+          method: "GET",
+          url: protectedReadUrl,
+          headers: wrongBearerHeaders,
+        }),
+        401,
+        "UNAUTHORIZED",
+      );
+    }
+
     await authenticatedApplication.close();
   });
 
